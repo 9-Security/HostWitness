@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using WinDFIR.Core.Analysis;
+using WinDFIR.Core.Detection.Sigma;
 using WinDFIR.Core.Entities;
 using WinDFIR.Core.Index;
 using WinDFIR.Core.Normalization;
@@ -24,7 +25,12 @@ namespace WinDFIR.Agent;
 /// (shared folder / mounted bucket) or an http(s):// URL of an evidence-intake server. For an HTTP intake
 /// that requires authentication, pass --repo-token=&lt;shared-secret&gt; (sent as a bearer token).
 ///
-/// Exit codes: 0 = success, 1 = export/general failure, 2 = provider stop failure, 3 = repository publish failure.
+/// Pass --sigma to scan collected event-log events with the built-in SigmaHQ rules (matches become
+/// Detection events in the snapshot), or --sigma=&lt;dir&gt;[,&lt;dir&gt;] to add rule folders. --sigma-check=&lt;dir&gt;
+/// only validates a rule folder and exits without collecting.
+///
+/// Exit codes: 0 = success, 1 = export/general failure, 2 = provider stop failure, 3 = repository publish failure,
+/// 4 = --sigma-check found rules that cannot be loaded.
 /// </summary>
 internal static class Program
 {
@@ -34,7 +40,23 @@ internal static class Program
     {
         try
         {
-        var (outputDir, collectSeconds, enableEtw, providerFilter, evtxFiles, srumFiles, bitsFiles, wmiFiles, repoPath, repoToken) = ParseArgs(args);
+        var options = ParseArgs(args);
+        if (options.SigmaCheckFolder is not null)
+            return CheckSigmaFolder(options.SigmaCheckFolder);
+
+        var (outputDir, collectSeconds, enableEtw, providerFilter, evtxFiles, srumFiles, bitsFiles, wmiFiles, repoPath, repoToken) =
+            (options.OutputDir, options.CollectSeconds, options.EnableEtw, options.ProviderFilter, options.EvtxFiles,
+             options.SrumFiles, options.BitsFiles, options.WmiFiles, options.RepoPath, options.RepoToken);
+
+        // Load Sigma rules before collecting so a bad --sigma folder is reported up front, not after the wait.
+        SigmaRuleSet? sigmaRules = null;
+        if (options.SigmaEnabled)
+        {
+            sigmaRules = SigmaRuleSet.Load(includeBuiltIn: true, options.SigmaFolders);
+            Console.WriteLine($"Sigma: {sigmaRules.Rules.Count} rules loaded, {sigmaRules.Issues.Count} skipped.");
+            foreach (var issue in sigmaRules.Issues.Where(i => i.Origin == SigmaRuleOrigin.UserFolder).Take(20))
+                Console.Error.WriteLine($"  Sigma rule skipped: {SigmaDetectionService.Sanitize(issue.SourcePath)}: {SigmaDetectionService.Sanitize(issue.Reason)}");
+        }
 
         if (string.IsNullOrEmpty(outputDir))
         {
@@ -107,6 +129,23 @@ internal static class Program
             Console.Error.WriteLine($"Cross-source analysis skipped: {ex.Message}");
         }
 
+        Dictionary<string, object?>? sigmaManifest = null;
+        if (sigmaRules is not null)
+        {
+            try
+            {
+                var scan = SigmaDetectionService.ScanIndex(index, new SigmaScanner(sigmaRules));
+                foreach (var detection in scan.Detections)
+                    index.AddEvent(ActivityEventNormalizer.Normalize(detection));
+                sigmaManifest = SigmaDetectionService.BuildManifestEntry(sigmaRules, scan);
+                Console.WriteLine(SigmaDetectionService.FormatSummary(sigmaRules, scan));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Sigma scan skipped: {ex.Message}");
+            }
+        }
+
         Console.WriteLine($"Exporting snapshot to {outputDir} (events: {index.EventCount})...");
         string bundlePath;
         try
@@ -118,6 +157,8 @@ internal static class Program
                 enabledProviders: providers.Select(p => p.GetType().Name),
                 collectSeconds: collectSeconds);
             manifestExtras["toolVersion"] = ToolVersionProvider.GetCurrentVersion(typeof(Program));
+            if (sigmaManifest is not null)
+                manifestExtras[SigmaDetectionService.ManifestKey] = sigmaManifest;
 
             var exportOptions = new SnapshotExportOptions
             {
@@ -187,19 +228,29 @@ internal static class Program
         }
     }
 
-    private static (string? outputDir, int collectSeconds, bool enableEtw, HashSet<string>? providerFilter, List<string> evtxFiles, List<string> srumFiles, List<string> bitsFiles, List<string> wmiFiles, string? repoPath, string? repoToken) ParseArgs(string[] args)
+    private sealed class AgentOptions
     {
-        string? outputDir = null;
-        var collectSeconds = DefaultCollectSeconds;
-        var enableEtw = false;
-        HashSet<string>? providerFilter = null;
-        var evtxFiles = new List<string>();
-        var srumFiles = new List<string>();
-        var bitsFiles = new List<string>();
-        var wmiFiles = new List<string>();
-        string? repoPath = null;
-        string? repoToken = null;
+        public string? OutputDir { get; set; }
+        public int CollectSeconds { get; set; } = DefaultCollectSeconds;
+        public bool EnableEtw { get; set; }
+        public HashSet<string>? ProviderFilter { get; set; }
+        public List<string> EvtxFiles { get; } = new();
+        public List<string> SrumFiles { get; } = new();
+        public List<string> BitsFiles { get; } = new();
+        public List<string> WmiFiles { get; } = new();
+        public string? RepoPath { get; set; }
+        public string? RepoToken { get; set; }
+        public bool SigmaEnabled { get; set; }
+        public List<string> SigmaFolders { get; } = new();
+        public string? SigmaCheckFolder { get; set; }
+    }
 
+    private static string[] SplitList(string arg, string prefix) =>
+        arg.Substring(prefix.Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static AgentOptions ParseArgs(string[] args)
+    {
+        var options = new AgentOptions();
         var positional = new List<string>();
         foreach (var a in args)
         {
@@ -207,62 +258,88 @@ internal static class Program
             if (string.IsNullOrEmpty(arg)) continue;
             if (arg.Equals("--etw", StringComparison.OrdinalIgnoreCase))
             {
-                enableEtw = true;
+                options.EnableEtw = true;
                 continue;
             }
             if (arg.StartsWith("--providers=", StringComparison.OrdinalIgnoreCase))
             {
-                var list = arg.Substring("--providers=".Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                providerFilter = new HashSet<string>(list.Select(s => s.Trim()), StringComparer.OrdinalIgnoreCase);
+                options.ProviderFilter = new HashSet<string>(SplitList(arg, "--providers="), StringComparer.OrdinalIgnoreCase);
                 continue;
             }
             if (arg.StartsWith("--evtx=", StringComparison.OrdinalIgnoreCase))
             {
-                var list = arg.Substring("--evtx=".Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                evtxFiles.AddRange(list);
+                options.EvtxFiles.AddRange(SplitList(arg, "--evtx="));
                 continue;
             }
             if (arg.StartsWith("--srum=", StringComparison.OrdinalIgnoreCase))
             {
-                var list = arg.Substring("--srum=".Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                srumFiles.AddRange(list);
+                options.SrumFiles.AddRange(SplitList(arg, "--srum="));
                 continue;
             }
             if (arg.StartsWith("--bits=", StringComparison.OrdinalIgnoreCase))
             {
-                var list = arg.Substring("--bits=".Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                bitsFiles.AddRange(list);
+                options.BitsFiles.AddRange(SplitList(arg, "--bits="));
                 continue;
             }
             if (arg.StartsWith("--wmi=", StringComparison.OrdinalIgnoreCase))
             {
-                var list = arg.Substring("--wmi=".Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                wmiFiles.AddRange(list);
+                options.WmiFiles.AddRange(SplitList(arg, "--wmi="));
                 continue;
             }
             if (arg.StartsWith("--repo=", StringComparison.OrdinalIgnoreCase))
             {
                 var value = arg.Substring("--repo=".Length).Trim().Trim('"');
                 if (!string.IsNullOrEmpty(value))
-                    repoPath = value;
+                    options.RepoPath = value;
                 continue;
             }
             if (arg.StartsWith("--repo-token=", StringComparison.OrdinalIgnoreCase))
             {
                 var value = arg.Substring("--repo-token=".Length).Trim().Trim('"');
                 if (!string.IsNullOrEmpty(value))
-                    repoToken = value;
+                    options.RepoToken = value;
+                continue;
+            }
+            if (arg.Equals("--sigma", StringComparison.OrdinalIgnoreCase))
+            {
+                options.SigmaEnabled = true;
+                continue;
+            }
+            if (arg.StartsWith("--sigma=", StringComparison.OrdinalIgnoreCase))
+            {
+                options.SigmaEnabled = true;
+                options.SigmaFolders.AddRange(SplitList(arg, "--sigma=").Select(f => f.Trim('"')));
+                continue;
+            }
+            if (arg.StartsWith("--sigma-check=", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = arg.Substring("--sigma-check=".Length).Trim().Trim('"');
+                if (!string.IsNullOrEmpty(value))
+                    options.SigmaCheckFolder = value;
                 continue;
             }
             positional.Add(arg);
         }
 
         if (positional.Count > 0)
-            outputDir = positional[0];
+            options.OutputDir = positional[0];
         if (positional.Count > 1 && int.TryParse(positional[1], out var sec) && sec > 0)
-            collectSeconds = sec;
+            options.CollectSeconds = sec;
 
-        return (outputDir, collectSeconds, enableEtw, providerFilter, evtxFiles, srumFiles, bitsFiles, wmiFiles, repoPath, repoToken);
+        return options;
+    }
+
+    /// <summary>
+    /// Validates a Sigma rule folder without collecting: one tab-separated <c>SKIP</c> line per rule file that
+    /// cannot be loaded, then a summary. Returns 0 when every file loads, 4 otherwise.
+    /// </summary>
+    private static int CheckSigmaFolder(string folder)
+    {
+        var set = SigmaRuleSet.Load(includeBuiltIn: false, new[] { folder });
+        foreach (var issue in set.Issues)
+            Console.WriteLine($"SKIP\t{SigmaDetectionService.Sanitize(issue.SourcePath)}\t{SigmaDetectionService.Sanitize(issue.Reason)}");
+        Console.WriteLine($"Sigma check: {set.Rules.Count} rules loadable, {set.Issues.Count} skipped ({folder}).");
+        return set.Issues.Count == 0 ? 0 : 4;
     }
 
     private static bool IncludeProvider(string key, HashSet<string>? filter)

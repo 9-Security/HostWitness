@@ -56,4 +56,38 @@ public class EventLogOfflineEvtxTests
         Assert.False(provider.IsOfflineMode);
         Assert.Empty(provider.EvtxFilePaths);
     }
+
+    // Offline evidence often comes from providers not installed on the analysis machine (e.g. Sysmon), where
+    // LevelDisplayName throws; the level must then come from the standard table instead of dropping the record.
+    [Theory]
+    [InlineData((byte)0, "Information")]
+    [InlineData((byte)1, "Critical")]
+    [InlineData((byte)2, "Error")]
+    [InlineData((byte)3, "Warning")]
+    [InlineData((byte)4, "Information")]
+    [InlineData((byte)5, "Verbose")]
+    [InlineData((byte)16, "16")]
+    public void StandardLevelName_MapsWinMetaLevels(byte level, string expected)
+    {
+        Assert.Equal(expected, EventLogProvider.StandardLevelName(level));
+    }
+
+    // Event payloads are attacker-influenced: an EventData value must not replace a System-derived field.
+    [Theory]
+    [InlineData("LogName", "EventData_LogName")]
+    [InlineData("eventid", "EventData_eventid")]
+    [InlineData("RecordId", "EventData_RecordId")]
+    [InlineData("Property_3", "EventData_Property_3")]
+    [InlineData("Image", "Image")]
+    [InlineData("CommandLine", "CommandLine")]
+    public void EventDataFieldName_PrefixesReservedNames(string name, string expected)
+    {
+        Assert.Equal(expected, EventLogProvider.EventDataFieldName(name));
+    }
+
+    [Fact]
+    public void StandardLevelName_NullIsUnknown()
+    {
+        Assert.Equal("Unknown", EventLogProvider.StandardLevelName(null));
+    }
 }

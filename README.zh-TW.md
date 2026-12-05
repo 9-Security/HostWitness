@@ -16,6 +16,7 @@ HostWitness 在單一 Windows 主機上採集並關聯即時與離線取證證�
 - **離線登錄檔解析**（SYSTEM / SOFTWARE / NTUSER / USRCLASS）：含 UserAssist、ShimCache/AppCompatCache、Amcache 與持久化鍵值；保守涵蓋 BITS / WMI / SRUM 子樹。
 - **MFT**：可從即時磁區（raw volume → Backup privilege → VSS 後備）或匯出的 `$MFT` 載入；**Prefetch**（版本 10–31，含 Windows 11）；**Jump List / DestList**；**Recent LNK**。
 - **事件記錄採集**：除 Security/System/Application 外，於可用時嘗試常見 IR Operational channel（PowerShell、WMI-Activity、Task Scheduler、Defender、Sysmon）。
+- **Sigma 規則偵測**（自建 C# 引擎）：內建 2,088 條 SigmaHQ Windows 規則，並可加入自訂規則資料夾；命中以 `Detection` 事件寫入時間軸，附規則、作者與來源連結。已以 SigmaHQ 的真實 `.evtx` 回歸樣本驗證。
 - **程序記憶體 dump**（minidump / full dump）。
 - **Snapshot 匯出**：證據改寫為 bundle-local `raw/` 路徑，附 `hashes.txt` 完整性清單，bundle 可攜且可獨立驗證。
 - **鑑識優先預設**（離線 hive、Forensic Strict profile）；Live Registry 為實驗性、需手動開啟。
@@ -72,6 +73,8 @@ cmd.exe /d /c .\publish.cmd
 ## 授權
 
 採用 **Apache License 2.0**——見 [LICENSE](LICENSE)。© 2026 nine-security Inc.
+
+`WinDFIR.Core/Detection/Sigma/Rules/` 內建的 Sigma 規則來自 [SigmaHQ](https://github.com/SigmaHQ/sigma)，採 **Detection Rule License (DRL) 1.1**（非 Apache-2.0）——見[規則 README](WinDFIR.Core/Detection/Sigma/Rules/README.md)。
 
 ## 免責聲明
 

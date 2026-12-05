@@ -321,7 +321,7 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
     {
         var timestamp = record.TimeCreated?.ToUniversalTime() ?? DateTime.UtcNow;
         var eventId = record.Id;
-        var level = record.LevelDisplayName ?? record.Level?.ToString() ?? "Unknown";
+        var level = ResolveLevelName(record);
         var source = record.ProviderName ?? "Unknown";
 
         // Map common event IDs to categories and actions
@@ -412,6 +412,55 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
         }
     }
 
+    /// <summary>
+    /// Fields the provider sets from the record's System section. Event payloads are attacker-influenced, so a
+    /// payload value with one of these names must not replace them (it could re-route an event to another
+    /// channel or EventID, or collide a RecordId); it is kept under an <c>EventData_</c> prefix instead.
+    /// </summary>
+    private static readonly HashSet<string> ReservedFieldNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "EventId", "Level", "Source", "LogName", "RecordId", "MachineName", "Mode", "OfflineSource", "ExecutionProcessId"
+    };
+
+    internal static string EventDataFieldName(string name) =>
+        ReservedFieldNames.Contains(name) || name.StartsWith("Property_", StringComparison.OrdinalIgnoreCase)
+            ? "EventData_" + name
+            : name;
+
+    /// <summary>
+    /// The record's level name. <see cref="EventRecord.LevelDisplayName"/> needs the event provider's metadata on
+    /// this machine and throws when it is missing, which is normal for offline evidence (e.g. a Sysmon .evtx read
+    /// on a workstation without Sysmon); fall back to the standard level names so the record is still kept.
+    /// </summary>
+    private static string ResolveLevelName(EventRecord record)
+    {
+        try
+        {
+            var displayName = record.LevelDisplayName;
+            if (!string.IsNullOrWhiteSpace(displayName))
+                return displayName;
+        }
+        catch (EventLogException)
+        {
+            // Provider metadata not installed here.
+        }
+
+        return StandardLevelName(record.Level);
+    }
+
+    /// <summary>Windows standard event levels (winmeta.xml).</summary>
+    internal static string StandardLevelName(byte? level) => level switch
+    {
+        null => "Unknown",
+        0 => "Information", // LogAlways; Event Viewer shows it as Information
+        1 => "Critical",
+        2 => "Error",
+        3 => "Warning",
+        4 => "Information",
+        5 => "Verbose",
+        _ => level.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+    };
+
     private static (string category, string action) MapEventToCategoryAction(int eventId, string logName)
     {
         return logName switch
@@ -488,8 +537,11 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
         {
             var xml = record.ToXml();
             var doc = XDocument.Parse(xml);
+            // Event XML lives in the http://schemas.microsoft.com/win/2004/08/events/event namespace; element
+            // lookups must be namespace-qualified or they silently match nothing.
+            var ns = doc.Root?.Name.Namespace ?? XNamespace.None;
 
-            var execution = doc.Descendants("Execution").FirstOrDefault();
+            var execution = doc.Descendants(ns + "Execution").FirstOrDefault();
             var executionPid = execution?.Attribute("ProcessID")?.Value;
             uint? execPidValue = null;
             if (TryParseUInt(executionPid, out var execPid))
@@ -498,15 +550,24 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
                 fields["ExecutionProcessId"] = execPid;
             }
 
-            foreach (var data in doc.Descendants("EventData").Descendants("Data"))
+            foreach (var data in doc.Descendants(ns + "EventData").Elements(ns + "Data"))
             {
                 var name = data.Attribute("Name")?.Value;
                 var value = data.Value ?? string.Empty;
 
-                if (!string.IsNullOrWhiteSpace(name))
-                    fields[name] = value;
-                else
+                if (string.IsNullOrWhiteSpace(name))
                     fields[$"EventData_{fields.Count}"] = value;
+                else
+                    fields[EventDataFieldName(name)] = value;
+            }
+
+            // Some events (e.g. Security 1102 log cleared) carry their payload in a provider-specific UserData
+            // element instead; keep its leaf values under their element names without overwriting anything.
+            foreach (var leaf in doc.Descendants(ns + "UserData").Descendants().Where(e => !e.HasElements))
+            {
+                var name = leaf.Name.LocalName;
+                if (!fields.ContainsKey(name))
+                    fields[name] = leaf.Value ?? string.Empty;
             }
 
             if (processKey is null)

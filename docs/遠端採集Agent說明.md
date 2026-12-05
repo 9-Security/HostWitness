@@ -27,7 +27,8 @@ powershell -ExecutionPolicy Bypass -File publish-agent.ps1 -OutDir "C:\Deploy\Ag
 ```text
 HostWitness.Agent.exe [輸出目錄] [採集秒數] [--etw] [--providers=名稱1,名稱2,...]
                       [--evtx=檔案,...] [--srum=檔案,...] [--bits=檔案,...] [--wmi=檔案,...]
-                      [--repo=路徑或URL] [--repo-token=金鑰]
+                      [--repo=路徑或URL] [--repo-token=金鑰] [--sigma[=規則資料夾,...]]
+HostWitness.Agent.exe --sigma-check=規則資料夾
 ```
 
 - **輸出目錄**：Snapshot 匯出之路徑；若省略則使用目前目錄下 `AgentOutput`。
@@ -38,6 +39,8 @@ HostWitness.Agent.exe [輸出目錄] [採集秒數] [--etw] [--providers=名稱1
 - **--srum=... / --bits=... / --wmi=...**：提供 `SRUDB.dat` / `qmgr.db` / `OBJECTS.DATA` 檔路徑以啟用對應的**選用**採集器（無預設路徑，需明確指定）。
 - **--repo=...**：採集完成後將已驗證的 bundle 發布到中央 case repository；可為檔案系統路徑（本機 / UNC / 掛載）或 `http(s)://` intake 伺服器 URL。
 - **--repo-token=...**：HTTP intake 需認證時的 bearer token（shared secret）。
+- **--sigma**：採集結束後以內建 SigmaHQ 規則（2,088 條）比對事件記錄，命中以 `Category=Detection` 事件寫入 Snapshot，掃描摘要記於 manifest 的 `sigmaScan`。**--sigma=資料夾,...** 另外載入自訂規則（遞迴讀 `*.yml`/`*.yaml`；與內建同 `id` 者取代內建）。規則在採集**前**載入，資料夾有問題會先列出。
+- **--sigma-check=資料夾**：只驗證規則資料夾、不採集；每個無法載入的檔案輸出一行 `SKIP<TAB>路徑<TAB>原因`。限制與不支援的語法見 [LIMITATIONS §27](LIMITATIONS.md)。
 
 **Provider 名稱（`--providers=` 用）**：`Process`（LiveProcess）、`Service`（LiveService）、`ProcessCrossCheck`（程序隱藏交叉比對）、`Net`（NetConnection）、`EventLog`、`RecentLnk`、`JumpList`、`BrowserHistory`、`ScheduledTask`、`PowerShellHistory`、`StartupFolder`、`Registry`（Live，需政策啟用）、`OfflineHive`、`ETW`。SRUM / BITS / WMI **不**走 `--providers=`，而是以上述 `--srum/--bits/--wmi` 檔案參數啟用。
 
@@ -49,6 +52,7 @@ HostWitness.Agent.exe [輸出目錄] [採集秒數] [--etw] [--providers=名稱1
 | **1** | 採集器**啟動**階段失敗（rollback）；**或** 採集與停止皆正常但 Snapshot **匯出** 失敗。上述情況皆**不會**產生有效本次 Snapshot。錯誤訊息於 stderr。 |
 | **2** | 採集**停止**階段有失敗（任一 `StopAsync` 回報錯誤）；**不會**匯出 Snapshot（stderr 會標示 export skipped）。錯誤訊息於 stderr。 |
 | **3** | 已使用 `--repo` 發布：Snapshot **匯出成功**，但發布到中央 repository 失敗（本機 bundle 仍完整無損，可手動回傳）。錯誤訊息於 stderr。 |
+| **4** | `--sigma-check`：資料夾中有無法載入的規則（全部可載入時為 0）。 |
 
 自動化腳本請以結束代碼判斷是否應回傳或重試；勿僅依主控台「Done」字樣判斷成功。
 
@@ -112,8 +116,9 @@ Agent 與 UI 共用**同一套 Providers**（`WinDFIR.Core` + `WinDFIR.Providers
 #### Windows 事件記錄（EventLog）
 
 - **Live 頻道**：`Security`、`System`、`Application`，加 IR 常用 operational：`Microsoft-Windows-PowerShell/Operational`、`...-WMI-Activity/Operational`、`...-TaskScheduler/Operational`、`...-Windows Defender/Operational`、`...-Sysmon/Operational`（後備 `Sysmon/Operational`）。
-- **離線**：以 `--evtx=` 註冊 `.evtx` 後**僅**讀這些檔、不碰 live 頻道（頻道名由檔名 `%4`→`/` 還原）。
-- 每日誌上限 `MaxEventsPerLog=20000`、每筆屬性上限 20。已辨識的 EventID 含登入(4624/4625/…)、程序建立(4688)、服務安裝(4697)、排程(4698–4701 標為 `Query` 不誤標服務啟停)、PowerShell(4103/4104)、Sysmon(1/3/5/7/11/22/23) 等。讀 **Security 頻道需管理員**（拒絕存取會記警告續跑）。
+- **離線**：以 `--evtx=` 註冊 `.evtx` 後**僅**讀這些檔、不碰 live 頻道（頻道名取自記錄本身，取不到才由檔名 `%4`→`/` 還原）。分析機未安裝該事件 provider（如無 Sysmon）時記錄仍保留，level 以標準名稱代替。
+- 每筆記錄的具名 `EventData` 欄位（`Image`、`CommandLine`、`TargetObject`…）與 `UserData` 葉節點值皆以原名存入事件欄位，另有位置式 `Property_0..19`。
+- 每日誌上限 `MaxEventsPerLog=20000`、每筆位置式屬性上限 20。已辨識的 EventID 含登入(4624/4625/…)、程序建立(4688)、服務安裝(4697)、排程(4698–4701 標為 `Query` 不誤標服務啟停)、PowerShell(4103/4104)、Sysmon(1/3/5/7/11/22/23) 等。讀 **Security 頻道需管理員**（拒絕存取會記警告續跑）。
 
 #### 使用痕跡 / 持久化（檔案系統）
 

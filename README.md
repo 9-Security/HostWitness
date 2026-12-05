@@ -17,6 +17,7 @@ HostWitness collects and correlates live and offline forensic artifacts on a sin
 - **Offline registry hive parsing** (SYSTEM / SOFTWARE / NTUSER / USRCLASS) including UserAssist, ShimCache/AppCompatCache, Amcache, and persistence keys; conservative coverage of BITS / WMI / SRUM subtrees.
 - **MFT** from live volumes (raw volume → backup privilege → VSS fallback) or an exported `$MFT`; **Prefetch** (versions 10–31, incl. Windows 11); **Jump List / DestList**; **Recent LNK**.
 - **Event log collection** including common IR operational channels (PowerShell, WMI-Activity, Task Scheduler, Defender, Sysmon) when available.
+- **Sigma rule detection** with a native engine: 2,088 built-in SigmaHQ Windows rules plus your own rule folders; matches land in the timeline as `Detection` events with rule, author and source link. Validated against SigmaHQ's real `.evtx` regression samples.
 - **Process memory dump** (minidump / full dump).
 - **Snapshot export** with bundle-local evidence (`raw/`) and a `hashes.txt` integrity manifest, so bundles are portable and independently verifiable.
 - **Forensic-first defaults** (offline hive, strict profile); live registry is experimental and opt-in.
@@ -86,6 +87,8 @@ HostWitness/
 ## License
 
 Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE). © 2026 nine-security Inc.
+
+The built-in Sigma rules in `WinDFIR.Core/Detection/Sigma/Rules/` come from [SigmaHQ](https://github.com/SigmaHQ/sigma) and are licensed under the **Detection Rule License (DRL) 1.1**, not Apache-2.0 — see [the rules README](WinDFIR.Core/Detection/Sigma/Rules/README.md).
 
 ## Disclaimer
 

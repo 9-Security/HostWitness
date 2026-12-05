@@ -11,6 +11,17 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="WinDFIR.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Built-in SigmaHQ rules (DRL 1.1, see Detection/Sigma/Rules/README.md). -->
+    <EmbeddedResource Include="Detection\Sigma\Rules\**\*.yml" LogicalName="sigma/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Detection\Sigma\Rules\ruleset.json" LogicalName="sigma/ruleset.json" Condition="Exists('Detection\Sigma\Rules\ruleset.json')" />
   </ItemGroup>
 
 </Project>

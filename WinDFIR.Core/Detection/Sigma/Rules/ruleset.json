@@ -1,0 +1,10 @@
+{
+  "source": "https://github.com/SigmaHQ/sigma",
+  "release": "r2026-07-01",
+  "commit": "552f3fee420ef232a8e5790c4fae591847e32347",
+  "license": "Detection Rule License (DRL) 1.1",
+  "licenseUrl": "https://github.com/SigmaHQ/Detection-Rule-License",
+  "ruleBaseUrl": "https://github.com/SigmaHQ/sigma/blob/552f3fee420ef232a8e5790c4fae591847e32347/rules/windows/",
+  "selection": "rules/windows; status stable|test; level medium|high|critical; loadable by HostWitness",
+  "ruleCount": 2088
+}

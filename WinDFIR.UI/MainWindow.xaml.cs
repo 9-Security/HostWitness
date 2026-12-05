@@ -3199,6 +3199,8 @@ public partial class MainWindow : Window
             enabledProviders: _providers.Select(p => p.GetType().Name),
             preflightReport: preflightReport);
         extras["toolVersion"] = ToolVersionProvider.GetCurrentVersion(typeof(MainWindow));
+        if (_lastSigmaManifest is not null)
+            extras[WinDFIR.Core.Detection.Sigma.SigmaDetectionService.ManifestKey] = _lastSigmaManifest;
 
         if (etwStats != null && etwStats.TotalDrops.Count > 0)
             extras["etwTotalDrops"] = etwStats.TotalDrops;
