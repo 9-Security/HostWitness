@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File publish-agent.ps1 -OutDir "C:\Deploy\Ag
 ```text
 HostWitness.Agent.exe [輸出目錄] [採集秒數] [--etw] [--providers=名稱1,名稱2,...]
                       [--evtx=檔案,...] [--srum=檔案,...] [--bits=檔案,...] [--wmi=檔案,...]
-                      [--repo=路徑或URL] [--repo-token=金鑰] [--sigma[=規則資料夾,...]]
+                      [--offline-timeout=秒數] [--repo=路徑或URL] [--repo-token=金鑰] [--sigma[=規則資料夾,...]]
 HostWitness.Agent.exe --sigma-check=規則資料夾
 ```
 
@@ -37,6 +37,12 @@ HostWitness.Agent.exe --sigma-check=規則資料夾
 - **--providers=...**：僅啟用所列的採集器（逗號分隔、不區分大小寫）。若省略則啟用除 ETW 外之全部。
 - **--evtx=...**：改用離線 `.evtx` 檔（逗號分隔）；指定後 EventLog 轉為**離線模式**，不讀本機頻道。
 - **--srum=... / --bits=... / --wmi=...**：提供 `SRUDB.dat` / `qmgr.db` / `OBJECTS.DATA` 檔路徑以啟用對應的**選用**採集器（無預設路徑，需明確指定）。
+- **離線檔先檢查、再解析到底**：
+  - **採集前檢查**：`--evtx/--srum/--bits/--wmi` 的每個檔案都要存在、非空、可讀；被 Windows 鎖住、權限不足、給成資料夾，或 SRUM 與 BITS 的 ESE page size 不同（同一程序只能開一種），都會列出原因並以結束代碼 `1` 結束、**不開始採集**。
+  - **解析到底**：離線檔不受採集秒數限制，也不受 live 的每日誌 20,000 筆上限；Agent 會等它們解析完才停止（採集秒數只決定 live 採集至少跑多久）。**--offline-timeout=秒數** 為等待上限，預設 1800，`0` = 不限。
+  - **逐檔結果**：manifest 的 `offlineSources` 記錄每個 provider 的 `completed`、`timedOut`、`elapsedSeconds`，以及每個檔案的 `records`（讀到幾筆）、`error`、`warning`（例如無法解碼而略過的記錄、SRUM 表格上限）。任一檔失敗或未讀到 → Collection Trust **紅燈**、stderr 印 `INCOMPLETE`；只有 warning → **黃燈**。仍會匯出，結束代碼為 `5`（見下方結束代碼表）。
+  - **其他警告**：provider 的採集警告寫入 manifest `collectionWarnings` 並印到 stderr；事件 index 滿了而被淘汰的筆數寫入 `indexEvictedEvents`（> 0 時紅燈，請調高 `settings.json` 的 `Index.MaxEvents`，`0` = 不限）。
+  - **避免失敗**：系統正在使用的檔（`winevt\Logs`、live `SRUDB.dat`／`qmgr.db`／`OBJECTS.DATA`）請先以 VSS、KAPE 或 `wevtutil epl` 複製；SRUM 與 BITS 分開兩次執行；大量 evtx 可加 `--offline-timeout=0` 並調高 `Index.MaxEvents`，或收回分析機再解析。
 - **--repo=...**：採集完成後將已驗證的 bundle 發布到中央 case repository；可為檔案系統路徑（本機 / UNC / 掛載）或 `http(s)://` intake 伺服器 URL。
 - **--repo-token=...**：HTTP intake 需認證時的 bearer token（shared secret）。
 - **--sigma**：採集結束後以內建 SigmaHQ 規則（2,088 條）比對事件記錄，命中以 `Category=Detection` 事件寫入 Snapshot，掃描摘要記於 manifest 的 `sigmaScan`。**--sigma=資料夾,...** 另外載入自訂規則（遞迴讀 `*.yml`/`*.yaml`；與內建同 `id` 者取代內建）。規則在採集**前**載入，資料夾有問題會先列出。
@@ -49,10 +55,11 @@ HostWitness.Agent.exe --sigma-check=規則資料夾
 | 代碼 | 意義 |
 |------|------|
 | **0** | 採集與停止皆正常，Snapshot 已匯出。 |
-| **1** | 採集器**啟動**階段失敗（rollback）；**或** 採集與停止皆正常但 Snapshot **匯出** 失敗。上述情況皆**不會**產生有效本次 Snapshot。錯誤訊息於 stderr。 |
+| **1** | 離線檔採集前檢查失敗（不存在、被鎖、權限不足、ESE page size 衝突；**未開始採集**）；**或** 採集器**啟動**階段失敗（rollback）；**或** 採集與停止皆正常但 Snapshot **匯出** 失敗。上述情況皆**不會**產生有效本次 Snapshot。錯誤訊息於 stderr。 |
 | **2** | 採集**停止**階段有失敗（任一 `StopAsync` 回報錯誤）；**不會**匯出 Snapshot（stderr 會標示 export skipped）。錯誤訊息於 stderr。 |
 | **3** | 已使用 `--repo` 發布：Snapshot **匯出成功**，但發布到中央 repository 失敗（本機 bundle 仍完整無損，可手動回傳）。錯誤訊息於 stderr。 |
 | **4** | `--sigma-check`：資料夾中有無法載入的規則（全部可載入時為 0）。 |
+| **5** | Snapshot **已匯出**（有 `--repo` 時也已發布），但**離線證據不完整**：`--evtx/--srum/--bits/--wmi` 有檔案失敗、未讀到或達 `--offline-timeout`。細節見 stderr 的 `INCOMPLETE` 行與 manifest 的 `offlineSources`。bundle 仍應回傳（部分證據仍是證據），但不可視為完整採集。發布失敗時優先回傳 `3`。 |
 
 自動化腳本請以結束代碼判斷是否應回傳或重試；勿僅依主控台「Done」字樣判斷成功。
 
@@ -118,7 +125,7 @@ Agent 與 UI 共用**同一套 Providers**（`WinDFIR.Core` + `WinDFIR.Providers
 - **Live 頻道**：`Security`、`System`、`Application`，加 IR 常用 operational：`Microsoft-Windows-PowerShell/Operational`、`...-WMI-Activity/Operational`、`...-TaskScheduler/Operational`、`...-Windows Defender/Operational`、`...-Sysmon/Operational`（後備 `Sysmon/Operational`）。
 - **離線**：以 `--evtx=` 註冊 `.evtx` 後**僅**讀這些檔、不碰 live 頻道（頻道名取自記錄本身，取不到才由檔名 `%4`→`/` 還原）。分析機未安裝該事件 provider（如無 Sysmon）時記錄仍保留，level 以標準名稱代替。
 - 每筆記錄的具名 `EventData` 欄位（`Image`、`CommandLine`、`TargetObject`…）與 `UserData` 葉節點值皆以原名存入事件欄位，另有位置式 `Property_0..19`。
-- 每日誌上限 `MaxEventsPerLog=20000`、每筆位置式屬性上限 20。已辨識的 EventID 含登入(4624/4625/…)、程序建立(4688)、服務安裝(4697)、排程(4698–4701 標為 `Query` 不誤標服務啟停)、PowerShell(4103/4104)、Sysmon(1/3/5/7/11/22/23) 等。讀 **Security 頻道需管理員**（拒絕存取會記警告續跑）。
+- 每日誌上限 `MaxEventsPerLog=20000`（**僅 live 頻道**；離線 `.evtx` 讀到檔尾）、每筆位置式屬性上限 20。已辨識的 EventID 含登入(4624/4625/…)、程序建立(4688)、服務安裝(4697)、排程(4698–4701 標為 `Query` 不誤標服務啟停)、PowerShell(4103/4104)、Sysmon(1/3/5/7/11/22/23) 等。讀 **Security 頻道需管理員**（拒絕存取會記警告續跑）。
 
 #### 使用痕跡 / 持久化（檔案系統）
 
@@ -218,7 +225,7 @@ $seconds  = 60
 
 - **ScheduledCollect.ps1**：建立 Windows 排程工作（每日/每小時/每分鐘），可選 `-CopyToPath` 產生回傳腳本；支援 `-RetryCount`、`-RetryDelaySeconds`、`-VerifyCopy`、`-IncludeEvtx`。
 - **RunCollectAndCopy.ps1**：執行一次採集後，將最新 `snapshot_*` 複製到指定路徑（如 `\\server\share\Snapshots\HostA`）；支援 copy retry、`manifest.json` hash 驗證與 `-IncludeEvtx`（Application/System/Security）。
-- 兩支腳本皆會輸出 `collect-status-latest.json`（位於 OutputDir），含 `success/stage/error`、（`RunCollectAndCopy.ps1` 另含 `agentExitCode`、`exportSkipped`）、snapshot 與目的地路徑、manifest 驗證結果，便於自動化流程判讀。`RunCollectAndCopy.ps1` 結束代碼：`0` 成功；`1` 為 Agent `1`、複製／驗證失敗等；`2` 為 Agent `2`（採集器停止失敗、未匯出 snapshot）。
+- 兩支腳本皆會輸出 `collect-status-latest.json`（位於 OutputDir），含 `success/stage/error`、（`RunCollectAndCopy.ps1` 另含 `agentExitCode`、`exportSkipped`）、snapshot 與目的地路徑、manifest 驗證結果，便於自動化流程判讀。`RunCollectAndCopy.ps1` 結束代碼：`0` 成功；`1` 為 Agent `1`、複製／驗證失敗等；`2` 為 Agent `2`（採集器停止失敗、未匯出 snapshot）；`5` 為 Agent `5`（離線證據不完整：snapshot 仍會複製回傳，狀態檔 `success=false`、`stage=done_offline_incomplete`、`offlineIncomplete=true`）。
 - 可選 `-StatusHmacKey "<shared-secret>"` 對狀態 JSON 加上 `signatureAlgorithm` 與 `signature`（HMAC-SHA256），供接收端驗證來源完整性。
   - 驗證端可用：`scripts\VerifyCollectStatusSignature.ps1 -StatusPath <collect-status-latest.json> -HmacKey <shared-secret>`
   - 一鍵管線驗證：`scripts\VerifyCollectionPipeline.ps1 -StatusPath <collect-status-latest.json> -SnapshotPath <snapshot_*> -HmacKey <shared-secret>`（輸出 `pipeline-verify-report.json`）
@@ -274,4 +281,4 @@ robocopy \\TARGET_PC\C$\Collect D:\Snapshots\TARGET_PC /E /MIR /R:2 /W:5
 
 ---
 
-**文件更新**：2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。
+**文件更新**：2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。

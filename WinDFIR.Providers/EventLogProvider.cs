@@ -15,7 +15,7 @@ namespace WinDFIR.Providers;
 /// operational channels when present (PowerShell, WMI-Activity, Task Scheduler, Defender, Sysmon).
 /// Missing, disabled, or inaccessible channels are skipped without failing the provider.
 /// </summary>
-public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
+public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStatsProvider
 {
     public string Name => "EventLogProvider";
 
@@ -66,6 +66,21 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
     /// </summary>
     public IReadOnlyList<string> EvtxFilePaths => _evtxFilePaths.AsReadOnly();
 
+    public IReadOnlyList<string> OfflineSourcePaths => _evtxFilePaths.AsReadOnly();
+
+    public Task OfflineCompletion => _evtxFilePaths.Count > 0 && _processingTask != null ? _processingTask : Task.CompletedTask;
+
+    public IReadOnlyList<OfflineFileResult> OfflineFileResults => _offlineResults.Snapshot();
+
+    private readonly OfflineFileResultLog _offlineResults = new();
+
+    /// <summary>Counts for one reader pass, so offline files can report how much of them was read.</summary>
+    private sealed class ReadStats
+    {
+        public long Processed;
+        public long Skipped;
+    }
+
     /// <summary>True when at least one offline <c>.evtx</c> file has been registered.</summary>
     public bool IsOfflineMode => _evtxFilePaths.Count > 0;
 
@@ -95,6 +110,7 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
         if (_processingTask != null && !_processingTask.IsCompleted)
             return Task.CompletedTask;
 
+        _offlineResults.Clear();
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _processingTask = Task.Run(() => ProcessEventLogs(_cancellationTokenSource.Token), _cancellationTokenSource.Token);
 
@@ -213,35 +229,52 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
     /// <summary>
     /// Parses one offline <c>.evtx</c> file via <see cref="PathType.FilePath"/>. The per-record channel name
     /// is resolved from the record itself (falling back to the file name), so a <c>Security.evtx</c> still
-    /// maps event ID 4688 to Process/Start. Returns false if the file is missing or unreadable.
+    /// maps event ID 4688 to Process/Start. Offline files are read to the end (no per-log cap): the analyst chose
+    /// them, and a cap would drop the newest records. Every outcome is recorded in <see cref="OfflineFileResults"/>.
+    /// Returns false if the file is missing or unreadable.
     /// </summary>
     private async Task<bool> ProcessEvtxFileIfAvailable(string filePath, CancellationToken cancellationToken)
     {
+        var stats = new ReadStats();
+        string error;
         try
         {
             if (!File.Exists(filePath))
+            {
+                _offlineResults.Failed(filePath, 0, "File not found.");
                 return false;
+            }
 
             var reader = new EventLogReader(new EventLogQuery(filePath, PathType.FilePath));
-            return await ProcessReader(reader, null, filePath, cancellationToken);
+            await ProcessReader(reader, null, filePath, cancellationToken, stats);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                _offlineResults.Failed(filePath, stats.Processed, "Stopped before the end of the file.");
+                return false;
+            }
+
+            _offlineResults.Parsed(filePath, stats.Processed,
+                stats.Skipped > 0 ? $"{stats.Skipped:N0} record(s) could not be decoded and were skipped." : null);
+            return true;
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
-            // File access may require elevation
+            error = "Access denied (elevation may be required): " + ex.Message;
         }
-        catch (EventLogNotFoundException)
+        catch (EventLogNotFoundException ex)
         {
-            // Not a valid .evtx path
+            error = "Not a readable .evtx file: " + ex.Message;
         }
-        catch (EventLogReadingException)
+        catch (EventLogReadingException ex)
         {
-            // Corrupt or unreadable .evtx
+            error = "Corrupt or unreadable .evtx: " + ex.Message;
         }
-        catch
+        catch (Exception ex)
         {
-            // Other errors (invalid file, unsupported format, etc.)
+            error = ex.Message;
         }
 
+        _offlineResults.Failed(filePath, stats.Processed, error);
         return false;
     }
 
@@ -250,8 +283,11 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
     /// name is resolved per record (offline mode); <paramref name="offlineSource"/> tags events with their
     /// source file. Returns true once the reader was drained (possibly zero events).
     /// </summary>
-    private async Task<bool> ProcessReader(EventLogReader reader, string? fixedLogName, string? offlineSource, CancellationToken cancellationToken)
+    private async Task<bool> ProcessReader(EventLogReader reader, string? fixedLogName, string? offlineSource,
+        CancellationToken cancellationToken, ReadStats? stats = null)
     {
+        // Live channels are capped per log; offline files (offlineSource set) are read to the end.
+        var cap = offlineSource is null ? MaxEventsPerLog : int.MaxValue;
         using (reader)
         {
             EventRecord? record;
@@ -264,12 +300,16 @@ public class EventLogProvider : IProvider, IProcessCreateCacheStatsProvider
                     var logName = fixedLogName ?? ResolveOfflineLogName(record, offlineSource);
                     ProcessEventRecord(record, logName, offlineSource);
                     processed++;
-                    if (processed >= MaxEventsPerLog)
+                    if (stats != null)
+                        stats.Processed++;
+                    if (processed >= cap)
                         break;
                 }
                 catch
                 {
-                    // Skip records we can't process
+                    // Skip records we can't process (counted for offline files).
+                    if (stats != null)
+                        stats.Skipped++;
                 }
                 finally
                 {

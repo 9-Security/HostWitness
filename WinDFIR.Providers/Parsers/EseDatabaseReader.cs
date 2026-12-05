@@ -229,6 +229,12 @@ public sealed class EseDatabaseReader : IDisposable
     }
 
     /// <summary>Reads the database page size from the ESE header (4 bytes at offset 236).</summary>
+    /// <summary>
+    /// Page size from an ESE database file header (0 when unreadable). One process can only open databases of a
+    /// single page size, so callers can check a set of files before opening any.
+    /// </summary>
+    public static int ReadDatabasePageSize(string path) => ReadPageSize(path);
+
     private static int ReadPageSize(string path)
     {
         try

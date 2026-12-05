@@ -10,7 +10,7 @@ namespace WinDFIR.Providers;
 /// <c>qmgr.db</c> databases and emits one event per record (download files and jobs). One-shot, opt-in
 /// (supply a database path via <see cref="AddDatabase"/> — UI "Load BITS..." or agent <c>--bits=</c>).
 /// </summary>
-public class BitsProvider : IProvider
+public class BitsProvider : IOfflineSourceProvider
 {
     public string Name => "BitsProvider";
 
@@ -21,6 +21,14 @@ public class BitsProvider : IProvider
     private Task? _processingTask;
 
     public event EventHandler<ActivityEvent>? EventProduced;
+
+    public IReadOnlyList<string> OfflineSourcePaths => _databasePaths.AsReadOnly();
+
+    public Task OfflineCompletion => _databasePaths.Count > 0 && _processingTask != null ? _processingTask : Task.CompletedTask;
+
+    public IReadOnlyList<OfflineFileResult> OfflineFileResults => _offlineResults.Snapshot();
+
+    private readonly OfflineFileResultLog _offlineResults = new();
 
     public BitsProvider(IEnumerable<string>? databasePaths = null)
     {
@@ -39,6 +47,7 @@ public class BitsProvider : IProvider
         if (_processingTask != null && !_processingTask.IsCompleted)
             return Task.CompletedTask;
 
+        _offlineResults.Clear();
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _processingTask = Task.Run(() => Process(_cancellationTokenSource.Token), _cancellationTokenSource.Token);
         return Task.CompletedTask;
@@ -71,6 +80,7 @@ public class BitsProvider : IProvider
             if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
             {
                 CollectionWarnings.Add($"BITS: database not found — {dbPath}");
+                _offlineResults.Failed(dbPath, 0, "File not found.");
                 continue;
             }
 
@@ -78,18 +88,25 @@ public class BitsProvider : IProvider
             try { anchor = File.GetLastWriteTimeUtc(dbPath); }
             catch { anchor = DateTime.UtcNow; }
 
+            long emitted = 0;
             try
             {
                 foreach (var record in BitsParser.Parse(dbPath))
                 {
                     if (cancellationToken.IsCancellationRequested)
+                    {
+                        _offlineResults.Failed(dbPath, emitted, "Stopped before all records were emitted.");
                         return;
+                    }
                     EmitRecord(dbPath, anchor, record);
+                    emitted++;
                 }
+                _offlineResults.Parsed(dbPath, emitted);
             }
             catch (Exception ex)
             {
                 CollectionWarnings.Add($"BITS: failed to parse {Path.GetFileName(dbPath)} — {ex.Message}");
+                _offlineResults.Failed(dbPath, emitted, ex.Message);
             }
         }
     }

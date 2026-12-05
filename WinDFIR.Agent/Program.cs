@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using WinDFIR.Core;
 using WinDFIR.Core.Analysis;
 using WinDFIR.Core.Detection.Sigma;
 using WinDFIR.Core.Entities;
@@ -29,12 +30,20 @@ namespace WinDFIR.Agent;
 /// Detection events in the snapshot), or --sigma=&lt;dir&gt;[,&lt;dir&gt;] to add rule folders. --sigma-check=&lt;dir&gt;
 /// only validates a rule folder and exits without collecting.
 ///
+/// Offline files (--evtx, --srum, --bits, --wmi) are parsed to the end even when that takes longer than the
+/// collection seconds; --offline-timeout=&lt;seconds&gt; (default 1800, 0 = no limit) bounds the wait. They are checked
+/// before collection starts (exit 1 when one is missing or unreadable). The result for every file is listed under
+/// <c>offlineSources</c> in the manifest and reported by the collection trust check.
+///
 /// Exit codes: 0 = success, 1 = export/general failure, 2 = provider stop failure, 3 = repository publish failure,
-/// 4 = --sigma-check found rules that cannot be loaded.
+/// 4 = --sigma-check found rules that cannot be loaded, 5 = snapshot exported (and published, if requested) but offline
+/// evidence is incomplete (a --evtx/--srum/--bits/--wmi file failed, was not reached, or hit --offline-timeout).
 /// </summary>
 internal static class Program
 {
     private const int DefaultCollectSeconds = 30;
+    private const int DefaultOfflineTimeoutSeconds = 1800;
+    private const int ExitOfflineIncomplete = 5;
 
     public static async Task<int> Main(string[] args)
     {
@@ -72,7 +81,18 @@ internal static class Program
         var index = new InMemoryActivityIndex(maxEvents == 0 ? 0 : maxEvents);
         var exporter = new SnapshotExporter { UseVssSnapshots = true };
 
+        // Check offline files before collecting, so a wrong path or locked file fails now rather than after the run.
+        var offlineProblems = OfflineSourcePreflight.Check(evtxFiles, srumFiles, bitsFiles, wmiFiles);
+        if (offlineProblems.Count > 0)
+        {
+            Console.Error.WriteLine("Offline source check failed; collection not started:");
+            foreach (var problem in offlineProblems)
+                Console.Error.WriteLine("  - " + problem);
+            return 1;
+        }
+
         var providers = BuildProviders(settings, enableEtw, providerFilter, evtxFiles, srumFiles, bitsFiles, wmiFiles);
+        _ = CollectionWarnings.SnapshotAndClear();
 
         using var cts = new CancellationTokenSource();
         foreach (var p in providers)
@@ -98,7 +118,13 @@ internal static class Program
         }
 
         Console.WriteLine($"Collecting for {collectSeconds} seconds...");
+        // Offline files have a definite end: parse them fully instead of cutting them off at the collection timer.
+        var offlineWait = ProviderLifecycleHelper.WaitForOfflineSourcesAsync(
+            providers, options.OfflineTimeoutSeconds > 0 ? TimeSpan.FromSeconds(options.OfflineTimeoutSeconds) : null);
         await Task.Delay(TimeSpan.FromSeconds(collectSeconds), cts.Token);
+        if (!offlineWait.IsCompleted)
+            Console.WriteLine("Waiting for offline sources to finish parsing...");
+        var offlineSources = await offlineWait;
 
         Console.WriteLine("Stopping providers...");
         cts.Cancel();
@@ -110,6 +136,19 @@ internal static class Program
             Console.Error.WriteLine("Export skipped because one or more providers failed to stop cleanly.");
             return 2;
         }
+
+        // A file cut off by the timeout records how far it got only when its provider stops, so report after stop.
+        offlineSources = ProviderLifecycleHelper.RefreshFileResults(offlineSources, providers);
+        ReportOfflineSources(offlineSources, options.OfflineTimeoutSeconds);
+
+        // Provider warnings (locked/missing files, table caps) and index evictions are otherwise invisible headless.
+        var collectionWarnings = CollectionWarnings.SnapshotAndClear().Distinct().ToList();
+        foreach (var warning in collectionWarnings)
+            Console.Error.WriteLine("WARNING: " + warning);
+        var evictedEvents = index.EvictedEvents;
+        if (evictedEvents > 0)
+            Console.Error.WriteLine($"WARNING: the event index was full; {evictedEvents:N0} oldest event(s) were evicted and are NOT in the snapshot " +
+                "(raise Index.MaxEvents in settings.json, or 0 for no limit).");
 
         // Cross-source anomaly check (P6): compare the live API view against the raw/offline view and fold any
         // discrepancies into the snapshot as advisory indicators. No-op when a source pair is absent.
@@ -159,6 +198,11 @@ internal static class Program
             manifestExtras["toolVersion"] = ToolVersionProvider.GetCurrentVersion(typeof(Program));
             if (sigmaManifest is not null)
                 manifestExtras[SigmaDetectionService.ManifestKey] = sigmaManifest;
+            if (offlineSources.Count > 0)
+                manifestExtras[CollectionTrustAssessor.OfflineSourcesKey] = BuildOfflineSourcesManifest(offlineSources);
+            manifestExtras[CollectionTrustAssessor.IndexEvictedEventsKey] = evictedEvents;
+            if (collectionWarnings.Count > 0)
+                manifestExtras["collectionWarnings"] = collectionWarnings;
 
             var exportOptions = new SnapshotExportOptions
             {
@@ -216,6 +260,12 @@ internal static class Program
             }
         }
 
+        if (offlineSources.Any(s => !s.AllFilesParsed))
+        {
+            Console.Error.WriteLine($"Offline evidence is INCOMPLETE (see warnings above and offlineSources in manifest.json); exit code {ExitOfflineIncomplete}.");
+            return ExitOfflineIncomplete;
+        }
+
         return 0;
         }
         catch (Exception ex)
@@ -243,7 +293,50 @@ internal static class Program
         public bool SigmaEnabled { get; set; }
         public List<string> SigmaFolders { get; } = new();
         public string? SigmaCheckFolder { get; set; }
+        public int OfflineTimeoutSeconds { get; set; } = DefaultOfflineTimeoutSeconds;
     }
+
+    private static void ReportOfflineSources(IReadOnlyList<OfflineSourceStatus> statuses, int timeoutSeconds)
+    {
+        foreach (var status in statuses)
+        {
+            if (status.AllFilesParsed)
+                Console.WriteLine($"Offline source {status.Provider}: {status.Files.Count} file(s), " +
+                    $"{status.Files.Sum(f => f.Records):N0} event(s), parsed in {status.ElapsedSeconds:0.#} s.");
+            else if (status.TimedOut)
+                Console.Error.WriteLine($"WARNING: offline source {status.Provider} is INCOMPLETE: parsing did not finish within --offline-timeout={timeoutSeconds}.");
+            else if (!status.Completed)
+                Console.Error.WriteLine($"WARNING: offline source {status.Provider} is INCOMPLETE: {status.Error}");
+
+            foreach (var file in status.Files)
+            {
+                if (!file.Succeeded)
+                    Console.Error.WriteLine($"  INCOMPLETE {file.Path}: {file.Error} ({file.Records:N0} event(s) read)");
+                else if (file.Warning is not null)
+                    Console.Error.WriteLine($"  WARNING {file.Path}: {file.Warning}");
+                else if (!status.AllFilesParsed)
+                    Console.WriteLine($"  ok {file.Path} ({file.Records:N0} event(s))");
+            }
+        }
+    }
+
+    private static List<Dictionary<string, object?>> BuildOfflineSourcesManifest(IReadOnlyList<OfflineSourceStatus> statuses) =>
+        statuses.Select(s => new Dictionary<string, object?>
+        {
+            ["provider"] = s.Provider,
+            ["sources"] = s.Sources,
+            ["completed"] = s.Completed,
+            ["timedOut"] = s.TimedOut,
+            ["error"] = s.Error,
+            ["elapsedSeconds"] = s.ElapsedSeconds,
+            ["files"] = s.Files.Select(f => new Dictionary<string, object?>
+            {
+                ["path"] = f.Path,
+                ["records"] = f.Records,
+                ["error"] = f.Error,
+                ["warning"] = f.Warning
+            }).ToList()
+        }).ToList();
 
     private static string[] SplitList(string arg, string prefix) =>
         arg.Substring(prefix.Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -298,6 +391,13 @@ internal static class Program
                 var value = arg.Substring("--repo-token=".Length).Trim().Trim('"');
                 if (!string.IsNullOrEmpty(value))
                     options.RepoToken = value;
+                continue;
+            }
+            if (arg.StartsWith("--offline-timeout=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!int.TryParse(arg.Substring("--offline-timeout=".Length), out var timeout) || timeout < 0)
+                    throw new ArgumentException($"Invalid {arg}: expected a whole number of seconds (0 = no limit).");
+                options.OfflineTimeoutSeconds = timeout;
                 continue;
             }
             if (arg.Equals("--sigma", StringComparison.OrdinalIgnoreCase))

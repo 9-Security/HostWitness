@@ -9,7 +9,7 @@ namespace WinDFIR.Providers;
 /// <c>OBJECTS.DATA</c> CIM repositories. One-shot, opt-in (supply a path via <see cref="AddRepository"/> —
 /// UI "Load WMI..." or agent <c>--wmi=</c>). Triage-level: surfaces the subscription picture, not a full CIM parse.
 /// </summary>
-public class WmiProvider : IProvider
+public class WmiProvider : IOfflineSourceProvider
 {
     public string Name => "WmiProvider";
 
@@ -18,6 +18,14 @@ public class WmiProvider : IProvider
     private Task? _processingTask;
 
     public event EventHandler<ActivityEvent>? EventProduced;
+
+    public IReadOnlyList<string> OfflineSourcePaths => _repositoryPaths.AsReadOnly();
+
+    public Task OfflineCompletion => _repositoryPaths.Count > 0 && _processingTask != null ? _processingTask : Task.CompletedTask;
+
+    public IReadOnlyList<OfflineFileResult> OfflineFileResults => _offlineResults.Snapshot();
+
+    private readonly OfflineFileResultLog _offlineResults = new();
 
     public WmiProvider(IEnumerable<string>? repositoryPaths = null)
     {
@@ -36,6 +44,7 @@ public class WmiProvider : IProvider
         if (_processingTask != null && !_processingTask.IsCompleted)
             return Task.CompletedTask;
 
+        _offlineResults.Clear();
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _processingTask = Task.Run(() => Process(_cancellationTokenSource.Token), _cancellationTokenSource.Token);
         return Task.CompletedTask;
@@ -68,6 +77,7 @@ public class WmiProvider : IProvider
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
                 CollectionWarnings.Add($"WMI: repository not found — {path}");
+                _offlineResults.Failed(path, 0, "File not found.");
                 continue;
             }
 
@@ -75,18 +85,25 @@ public class WmiProvider : IProvider
             try { anchor = File.GetLastWriteTimeUtc(path); }
             catch { anchor = DateTime.UtcNow; }
 
+            long emitted = 0;
             try
             {
                 foreach (var record in WmiPersistenceParser.Parse(path))
                 {
                     if (cancellationToken.IsCancellationRequested)
+                    {
+                        _offlineResults.Failed(path, emitted, "Stopped before all records were emitted.");
                         return;
+                    }
                     EmitRecord(path, anchor, record);
+                    emitted++;
                 }
+                _offlineResults.Parsed(path, emitted);
             }
             catch (Exception ex)
             {
                 CollectionWarnings.Add($"WMI: failed to parse {Path.GetFileName(path)} — {ex.Message}");
+                _offlineResults.Failed(path, emitted, ex.Message);
             }
         }
     }

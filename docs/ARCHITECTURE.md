@@ -191,7 +191,7 @@ Export and session save are capped at 500,000 events per run. Export **fails** r
 
 - `SnapshotIntegrityVerifier` checks `hashes.txt` in both directions (every listed file matches, and no undeclared files exist). The UI warns before loading an unverified or failed bundle.
 - `SnapshotImporter` loads `timeline.json` into a `SnapshotActivityIndex` and confines evidence references to the bundle's own `raw/` directory. It first checks `snapshotFormat` through `SnapshotFormat` and refuses a different major version or a value that is not a `major.minor` version; a newer minor of the same major and an unversioned (older) bundle still load.
-- `CollectionTrustReport` reads only the manifest and produces a red/amber/green assessment per dimension (integrity, completeness, snapshot format, truncation, ETW drops, UI drops, artifact copies, VSS source, preflight, privilege, registry mode); missing fields are `UNKNOWN` and treated as caution. The UI shows it in the Collection Trust window.
+- `CollectionTrustReport` reads only the manifest and produces a red/amber/green assessment per dimension (integrity, completeness, snapshot format, truncation, ETW drops, UI drops, artifact copies, VSS source, preflight, privilege, registry mode, and, when the Agent recorded them, per-file offline-source completeness and index eviction); missing fields are `UNKNOWN` and treated as caution. The UI shows it in the Collection Trust window.
 - `SnapshotMerger` merges the live index into an export index and computes baseline-vs-snapshot diffs.
 
 ### 8.3 Other persistence
@@ -231,7 +231,7 @@ Publishing is integrity-gated, idempotent on `collectionId`, and resumable. The 
 
 ### 11.1 Agent (`WinDFIR.Agent/Program.cs`)
 
-A linear run: parse arguments (output directory, collection seconds, `--providers=`, `--evtx/--srum/--bits/--wmi`, `--repo`, `--repo-token`, `--sigma[=<dirs>]`) → load Sigma rules if requested → build the provider set → subscribe each provider's events through the normalizer into an `InMemoryActivityIndex` → start providers → wait → stop providers → run the cross-source analyzers → run the Sigma scan → export a snapshot (with `sigmaScan` in the manifest) → optionally publish it. `--sigma-check=<dir>` only validates a rule folder. Exit codes: 0 success, 1 export/general failure, 2 provider stop failure (export is skipped), 3 publish failure (the local bundle is intact), 4 `--sigma-check` found unloadable rules.
+A linear run: parse arguments (output directory, collection seconds, `--providers=`, `--evtx/--srum/--bits/--wmi`, `--repo`, `--repo-token`, `--sigma[=<dirs>]`) → load Sigma rules if requested → check offline files (`OfflineSourcePreflight`: readable, not locked, one ESE page size; exit 1 before collecting otherwise) → build the provider set → subscribe each provider's events through the normalizer into an `InMemoryActivityIndex` → start providers → wait for the collection seconds and for every offline file (`--evtx/--srum/--bits/--wmi`) to be parsed to the end, bounded by `--offline-timeout` (default 1800 s; providers implement `IOfflineSourceProvider`, waited on by `ProviderLifecycleHelper.WaitForOfflineSourcesAsync`) → stop providers → run the cross-source analyzers → run the Sigma scan → export a snapshot (with `sigmaScan`, `offlineSources` including per-file `OfflineFileResult`s, `collectionWarnings` and `indexEvictedEvents` in the manifest) → optionally publish it. `--sigma-check=<dir>` only validates a rule folder. Exit codes: 0 success, 1 export/general failure, 2 provider stop failure (export is skipped), 3 publish failure (the local bundle is intact), 4 `--sigma-check` found unloadable rules, 5 the snapshot was exported (and published) but an offline file failed, was not reached or hit `--offline-timeout`. The offline preflight failing is exit 1, before collection starts.
 
 ### 11.2 Desktop UI (`WinDFIR.UI`)
 
@@ -255,11 +255,10 @@ A linear run: parse arguments (output directory, collection seconds, `--provider
 
 - **`MainWindow.xaml.cs` is large (about 4,600 lines).** Provider orchestration, snapshot/session handling and publishing still live in the window's code-behind rather than in services or view models. New features should go into Core services or view models, not the window (the Sigma scan follows this: logic in `Core/Detection/Sigma`, UI glue in the `MainWindow.Sigma.cs` partial).
 - **Live registry** (`RegistrySearchProvider`) mixes the .NET registry API with P/Invoke and is kept only as an opt-in, non-forensic inspector; whether to remove it in a major version is open.
-- **The Agent stops offline sources on its collection timer.** `--evtx` (and the other file-based sources) are cancelled when the collection seconds elapse even though offline parsing has a definite end, so a short window silently truncates offline evidence.
 - **Obsolete `ActivityEvent` / `IActivityIndex` members** remain for compatibility and can be removed once no caller uses them.
 
 Details and priorities: [TECH_DEBT.md](TECH_DEBT.md).
 
 ---
 
-*Document last updated: 2026-12-05 (§7.1 Sigma detection; §11.1 `--sigma`/`--sigma-check`; §13 Agent offline-source truncation); 2026-12-05 (§8.2 `SnapshotBundleLocator`; §8.3 `SqliteExportSource` hardening after security review); 2026-12-05 (§8 `snapshotFormat` versioning rule and import check); 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*
+*Document last updated: 2026-12-05 (§11.1 offline preflight, per-file results, warnings and eviction in the manifest); 2026-12-05 (§11.1 Agent waits for offline sources, `--offline-timeout`, `offlineSources` trust signal; §13 truncation item resolved); 2026-12-05 (§7.1 Sigma detection; §11.1 `--sigma`/`--sigma-check`; §13 Agent offline-source truncation); 2026-12-05 (§8.2 `SnapshotBundleLocator`; §8.3 `SqliteExportSource` hardening after security review); 2026-12-05 (§8 `snapshotFormat` versioning rule and import check); 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*

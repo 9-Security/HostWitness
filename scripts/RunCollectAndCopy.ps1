@@ -133,6 +133,7 @@ $status = @{
     error = $null
     agentExitCode = $null
     exportSkipped = $false
+    offlineIncomplete = $false
     outputDir = $OutputDir
     copyToPath = $CopyToPath
     snapshotName = $null
@@ -161,7 +162,13 @@ try {
     & $AgentPath @agentArgs
     $agentExit = $LASTEXITCODE
     $status.agentExitCode = $agentExit
-    if ($agentExit -ne 0) {
+    if ($agentExit -eq 5) {
+        # Snapshot was exported but offline evidence is incomplete: still copy it (partial evidence is evidence),
+        # then report failure with the Agent's code so automation does not treat the collection as complete.
+        $status.offlineIncomplete = $true
+        Write-Warning "Agent exited with code 5: offline evidence is incomplete (see offlineSources in manifest.json). Copying the snapshot anyway."
+    }
+    elseif ($agentExit -ne 0) {
         if ($agentExit -eq 2) {
             $status.exportSkipped = $true
             $status.stage = "agent_stop_failed"
@@ -214,9 +221,17 @@ try {
         }
     }
 
-    $status.success = $true
-    $status.stage = "done"
-    $script:RunCollectFinalExitCode = 0
+    if ($status.offlineIncomplete) {
+        $status.success = $false
+        $status.stage = "done_offline_incomplete"
+        $status.error = "Agent exited with code 5 (snapshot exported and copied, but offline evidence is incomplete; see offlineSources in manifest.json)."
+        $script:RunCollectFinalExitCode = 5
+    }
+    else {
+        $status.success = $true
+        $status.stage = "done"
+        $script:RunCollectFinalExitCode = 0
+    }
     Write-Host "Copied $($latest.Name) to $CopyToPath"
 }
 catch {

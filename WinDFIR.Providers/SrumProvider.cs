@@ -10,7 +10,7 @@ namespace WinDFIR.Providers;
 /// One-shot static provider. Opt-in (not in the default live set) because SRUM is high-volume historical data;
 /// supply a database path via <see cref="AddDatabase"/> (UI "Load SRUM..." or agent <c>--srum=</c>).
 /// </summary>
-public class SrumProvider : IProvider
+public class SrumProvider : IOfflineSourceProvider
 {
     public string Name => "SrumProvider";
 
@@ -27,6 +27,14 @@ public class SrumProvider : IProvider
     private Task? _processingTask;
 
     public event EventHandler<ActivityEvent>? EventProduced;
+
+    public IReadOnlyList<string> OfflineSourcePaths => _databasePaths.AsReadOnly();
+
+    public Task OfflineCompletion => _databasePaths.Count > 0 && _processingTask != null ? _processingTask : Task.CompletedTask;
+
+    public IReadOnlyList<OfflineFileResult> OfflineFileResults => _offlineResults.Snapshot();
+
+    private readonly OfflineFileResultLog _offlineResults = new();
 
     public int PerTableCap { get; set; } = DefaultPerTableCap;
 
@@ -47,6 +55,7 @@ public class SrumProvider : IProvider
         if (_processingTask != null && !_processingTask.IsCompleted)
             return Task.CompletedTask;
 
+        _offlineResults.Clear();
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _processingTask = Task.Run(() => Process(_cancellationTokenSource.Token), _cancellationTokenSource.Token);
         return Task.CompletedTask;
@@ -85,25 +94,36 @@ public class SrumProvider : IProvider
             if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
             {
                 CollectionWarnings.Add($"SRUM: database not found — {dbPath}");
+                _offlineResults.Failed(dbPath, 0, "File not found.");
                 continue;
             }
 
+            long emitted = 0;
             try
             {
                 var records = SrumParser.Parse(dbPath, PerTableCap, out var truncated);
                 foreach (var record in records)
                 {
                     if (cancellationToken.IsCancellationRequested)
+                    {
+                        _offlineResults.Failed(dbPath, emitted, "Stopped before all records were emitted.");
                         return;
+                    }
                     EmitRecord(dbPath, record);
+                    emitted++;
                 }
 
-                foreach (var provider in truncated.Distinct(StringComparer.OrdinalIgnoreCase))
+                var capped = truncated.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                foreach (var provider in capped)
                     CollectionWarnings.Add($"SRUM: '{provider}' table truncated to {PerTableCap:n0} rows (display cap); older rows not loaded.");
+                _offlineResults.Parsed(dbPath, emitted, capped.Count > 0
+                    ? $"{capped.Count} table(s) truncated to {PerTableCap:N0} rows: {string.Join(", ", capped)}."
+                    : null);
             }
             catch (Exception ex)
             {
                 CollectionWarnings.Add($"SRUM: failed to parse {Path.GetFileName(dbPath)} — {ex.Message}");
+                _offlineResults.Failed(dbPath, emitted, ex.Message);
             }
         }
     }

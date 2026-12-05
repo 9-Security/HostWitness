@@ -74,6 +74,12 @@ public sealed class CollectionTrustReport
 /// </summary>
 public static class CollectionTrustAssessor
 {
+    /// <summary>Manifest key (written by the Agent) listing offline files and whether each was parsed to the end.</summary>
+    public const string OfflineSourcesKey = "offlineSources";
+
+    /// <summary>Manifest key (written by the Agent): events evicted from the full in-memory index before export.</summary>
+    public const string IndexEvictedEventsKey = "indexEvictedEvents";
+
     /// <summary>
     /// Assesses the snapshot bundle located at <paramref name="folderPath"/> (the folder containing
     /// manifest.json/timeline.json, or a parent holding a <c>snapshot_*</c> child).
@@ -142,6 +148,10 @@ public static class CollectionTrustAssessor
             signals.Add(BuildPrivilegeSignal(preflight));
             signals.Add(BuildRegistryModeSignal(root, preflight));
             signals.Add(BuildModeProfileSignal(root, preflight));
+            if (root.TryGetProperty(OfflineSourcesKey, out var offlineSources))
+                signals.Add(BuildOfflineSourcesSignal(offlineSources));
+            if (root.TryGetProperty(IndexEvictedEventsKey, out _))
+                signals.Add(BuildIndexEvictionSignal(GetInt64(root, IndexEvictedEventsKey)));
 
             var overall = AggregateLevel(signals);
 
@@ -229,6 +239,56 @@ public static class CollectionTrustAssessor
                 ? $"All {exported:N0} source events exported; no cap hit."
                 : "No event cap was hit.");
         return Unknown("Event truncation", "Cap state unknown (source event count not recorded); cannot confirm the full timeline was exported.");
+    }
+
+    /// <summary>Offline files (exported .evtx, SRUM, BITS, WMI) cut short leave the timeline missing their events.</summary>
+    private static CollectionTrustSignal BuildOfflineSourcesSignal(JsonElement offlineSources)
+    {
+        const string name = "Offline sources";
+        if (offlineSources.ValueKind != JsonValueKind.Array)
+            return Unknown(name, "Offline source status is malformed; cannot confirm offline files were fully parsed.");
+
+        var incomplete = new List<string>();
+        var warned = new List<string>();
+        var files = 0;
+        foreach (var entry in offlineSources.EnumerateArray())
+        {
+            JsonElement? item = entry.ValueKind == JsonValueKind.Object ? entry : null;
+            var provider = GetString(item, "provider") ?? "unknown provider";
+            if (GetBool(item, "completed") != true)
+                incomplete.Add(GetBool(item, "timedOut") == true ? $"{provider} (timed out)" : $"{provider} (failed)");
+
+            if (item is null || !item.Value.TryGetProperty("files", out var fileList) || fileList.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var file in fileList.EnumerateArray())
+            {
+                files++;
+                JsonElement? f = file.ValueKind == JsonValueKind.Object ? file : null;
+                var fileName = Path.GetFileName(GetString(f, "path") ?? "?");
+                if (!string.IsNullOrEmpty(GetString(f, "error")))
+                    incomplete.Add($"{fileName}: {GetString(f, "error")}");
+                else if (!string.IsNullOrEmpty(GetString(f, "warning")))
+                    warned.Add($"{fileName}: {GetString(f, "warning")}");
+            }
+        }
+
+        if (incomplete.Count > 0)
+            return Red(name, $"Offline evidence incomplete — {Truncate(string.Join("; ", incomplete))}. Events from those files are missing.");
+        if (warned.Count > 0)
+            return Amber(name, $"Offline files read to the end with omissions — {Truncate(string.Join("; ", warned))}.");
+        return Green(name, files > 0
+            ? $"All {files} offline file(s) were read to the end."
+            : "All offline source providers finished.");
+    }
+
+    private static CollectionTrustSignal BuildIndexEvictionSignal(long? evicted)
+    {
+        const string name = "Index eviction";
+        if (!evicted.HasValue)
+            return Unknown(name, "Index eviction count is malformed; cannot confirm no events were evicted before export.");
+        if (evicted.Value <= 0)
+            return Green(name, "The in-memory index never filled; no events were evicted before export.");
+        return Red(name, $"{evicted.Value:N0} oldest event(s) were evicted from the full index and are NOT in the snapshot (Index.MaxEvents).");
     }
 
     private static CollectionTrustSignal BuildEtwDropSignal(JsonElement? summary)

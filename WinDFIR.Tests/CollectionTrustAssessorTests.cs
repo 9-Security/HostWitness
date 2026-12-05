@@ -241,4 +241,82 @@ public class CollectionTrustAssessorTests
         Assert.Equal(expected, signal.Level);
         Assert.Equal(expectUnknown, signal.IsUnknown);
     }
+
+    [Fact]
+    public void OfflineSources_AbsentFromManifest_AddsNoSignal()
+    {
+        var report = CollectionTrustAssessor.AssessManifestJson("""{ "complete": true }""");
+        Assert.DoesNotContain(report.Signals, s => s.Name == "Offline sources");
+    }
+
+    [Fact]
+    public void OfflineSources_AllCompleted_IsGreen()
+    {
+        const string manifest = """
+        { "complete": true, "offlineSources": [ { "provider": "EventLogProvider", "completed": true, "timedOut": false } ] }
+        """;
+        Assert.Equal(CollectionTrustLevel.Green, Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Offline sources").Level);
+    }
+
+    [Fact]
+    public void OfflineSources_Incomplete_IsRedAndNamesProvider()
+    {
+        const string manifest = """
+        { "complete": true, "offlineSources": [
+            { "provider": "EventLogProvider", "completed": false, "timedOut": true },
+            { "provider": "SrumProvider", "completed": true } ] }
+        """;
+        var report = CollectionTrustAssessor.AssessManifestJson(manifest);
+        var signal = Signal(report, "Offline sources");
+        Assert.Equal(CollectionTrustLevel.Red, signal.Level);
+        Assert.Contains("EventLogProvider (timed out)", signal.Detail);
+        Assert.DoesNotContain("SrumProvider", signal.Detail);
+        Assert.Equal(CollectionTrustLevel.Red, report.OverallLevel);
+    }
+
+    [Fact]
+    public void OfflineSources_Malformed_IsUnknown()
+    {
+        var signal = Signal(CollectionTrustAssessor.AssessManifestJson("""{ "complete": true, "offlineSources": "yes" }"""), "Offline sources");
+        Assert.True(signal.IsUnknown);
+    }
+
+    [Fact]
+    public void OfflineSources_FileErrorWithinCompletedProvider_IsRed()
+    {
+        const string manifest = """
+        { "complete": true, "offlineSources": [ { "provider": "EventLogProvider", "completed": true, "files": [
+            { "path": "C:\\case\\Security.evtx", "records": 100, "error": null },
+            { "path": "C:\\case\\System.evtx", "records": 0, "error": "File not found." } ] } ] }
+        """;
+        var signal = Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Offline sources");
+        Assert.Equal(CollectionTrustLevel.Red, signal.Level);
+        Assert.Contains("System.evtx: File not found.", signal.Detail);
+    }
+
+    [Fact]
+    public void OfflineSources_FileWarningOnly_IsAmber()
+    {
+        const string manifest = """
+        { "complete": true, "offlineSources": [ { "provider": "SrumProvider", "completed": true, "files": [
+            { "path": "SRUDB.dat", "records": 20000, "error": null, "warning": "1 table(s) truncated" } ] } ] }
+        """;
+        Assert.Equal(CollectionTrustLevel.Amber, Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Offline sources").Level);
+    }
+
+    [Theory]
+    [InlineData("0", CollectionTrustLevel.Green)]
+    [InlineData("1500", CollectionTrustLevel.Red)]
+    public void IndexEviction_IsReported(string evicted, CollectionTrustLevel expected)
+    {
+        var manifest = "{ \"complete\": true, \"indexEvictedEvents\": " + evicted + " }";
+        Assert.Equal(expected, Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Index eviction").Level);
+    }
+
+    [Fact]
+    public void IndexEviction_AbsentFromManifest_AddsNoSignal()
+    {
+        var report = CollectionTrustAssessor.AssessManifestJson("""{ "complete": true }""");
+        Assert.DoesNotContain(report.Signals, s => s.Name == "Index eviction");
+    }
 }

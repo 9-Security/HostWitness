@@ -16,7 +16,8 @@
 | §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
 | §10 Obsolete API | ⏸ 保留相容，待移除 |
-| §11 Agent 離線 `--evtx` 受採集計時器截斷 | ❌ **新增**：採集秒數過短時離線解析被中止 |
+| §11 Agent 離線 `--evtx` 受採集計時器截斷 | ✅ 已修正（2026-12-05）：離線檔解析到底、不受 20,000 筆上限、採集前檢查、逐檔結果記入 manifest 與 trust |
+| §12 Live 事件記錄讀取最舊的 20,000 筆 | ❌ **新增**：繁忙主機上可能缺最近事件 |
 | `ShellExecute`／`Process.Start` hardening | ✅ 全部集中於 `ShellLaunchHelper`（UI 內已無其他 `Process.Start` 呼叫處） |
 
 ---
@@ -194,11 +195,27 @@
 
 ---
 
-## 11. Agent 離線 `--evtx` 受採集計時器截斷（新增）
+## 11. Agent 離線 `--evtx` 受採集計時器截斷（✅ 已修正 2026-12-05）
 
-**現狀**：Agent 一律「啟動採集器 → 等待採集秒數 → 停止」。離線 `.evtx` 解析有明確終點，但仍會在計時器到期時被 `StopAsync` 取消，未讀完的記錄靜默遺失（實測 10 個 evtx：1 秒只得 1,515 筆，60 秒得 91,594 筆）。Snapshot manifest 未標示此截斷。
+**原問題**：Agent 一律「啟動採集器 → 等待採集秒數 → 停止」，離線 `.evtx` 解析在計時器到期時被 `StopAsync` 取消，未讀完的記錄靜默遺失（實測 10 個 evtx：1 秒只得 1,515 筆，60 秒得 91,594 筆），manifest 未標示。
 
-**建議處理方式**：離線來源（`--evtx`，及同性質的 `--srum/--bits/--wmi`）改為 `RunToCompletionAsync` 跑完後才停止，或至少等待離線 provider 完成再開始計時；並在 manifest／trust report 記錄是否提前中止。
+**修正**：EventLog／SRUM／BITS／WMI provider 實作 `IOfflineSourceProvider`（`OfflineSourcePaths`、`OfflineCompletion`）；Agent 以 `ProviderLifecycleHelper.WaitForOfflineSourcesAsync` 等待採集秒數**與**離線解析兩者都結束才停止，上限 `--offline-timeout`（預設 1800 秒，0 = 不限）。每個離線 provider 的結果寫入 manifest `offlineSources`；未完成者在 Collection Trust 為紅燈並於 stderr 警告。實測：`--offline-timeout=2` 得 2,825 筆並正確標為未完成。
+
+**同日補強**：
+- 追查時發現離線 evtx **每檔被 live 的 20,000 筆上限截斷**，且由舊到新讀取，等於丟掉最新的記錄（CASE004：Security 35,595 筆只留 20,000）。離線檔改為讀到檔尾：CASE004 由 91,594 筆變為 131,902 筆，與 `Get-WinEvent` 一致。
+- 各 provider 原本吞掉單檔錯誤（evtx 完全無聲；SRUM/BITS/WMI 只寫 `CollectionWarnings`，Agent 從未讀取）。現在每檔回報 `OfflineFileResult`（筆數／錯誤／警告），寫入 manifest 並進 Collection Trust。
+- Agent 採集前以 `OfflineSourcePreflight` 檢查離線檔（不存在、空檔、資料夾、權限、被鎖、ESE page size 衝突），失敗即以結束代碼 1 結束。
+- 離線證據不完整時 Agent 以結束代碼 `5` 結束（snapshot 仍匯出／發布）；`RunCollectAndCopy.ps1` 照樣複製回傳並以 `5` 結束、狀態檔 `success=false`。
+- Agent 將 `CollectionWarnings` 與 index 淘汰筆數（`indexEvictedEvents`）寫入 manifest 與 stderr。
+- **尚未處理**：live 頻道同樣由舊到新讀取最多 20,000 筆，繁忙主機上可能讀不到最近的事件（見 §12）。
+
+---
+
+## 12. Live 事件記錄讀取最舊的 20,000 筆（新增）
+
+**現狀**：`EventLogProvider` 讀 live 頻道時以預設方向（由舊到新）讀取，每頻道達 `MaxEventsPerLog`（20,000）即停止。Security 等頻道超過 20,000 筆時，讀到的是**最舊**的記錄，事件發生當下最近的記錄反而缺漏，manifest 也未標示。
+
+**建議處理方式**：live 頻道改為 `ReverseDirection` 由新到舊讀取（保留最新 20,000 筆），或依時間窗口查詢；達上限時在 manifest 與 trust 記錄被截斷的頻道。需注意時間軸排序與既有測試。
 
 ---
 
@@ -220,4 +237,4 @@
 
 ---
 
-**文件更新**：2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
