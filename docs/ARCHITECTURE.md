@@ -1,144 +1,248 @@
-1. Purpose
+# HostWitness Architecture
 
-This document defines the technical architecture of the Windows Live Response DFIR tool. The tool is designed for portable, single-execution live response evidence collection, prioritizing forensic soundness, minimal system impact, and extensibility.
-
-The tool is intended to be executed directly on a running Windows endpoint without installation or persistence.
-
-2. High-Level Architecture
-
-The tool follows a strictly separated, pipeline-based architecture:
-
-[Collector] → [Parser] → [Analyzer] → [Output]
-
-Each stage has a non-overlapping responsibility boundary.
-
-3. Module Responsibilities
-3.1 Collector Layer
-
-Responsibility:
-
-Acquire raw data from the live system
-
-Perform read-only operations only
-
-Do not interpret or correlate data
-
-Typical data sources:
-
-Process, thread, and module information
-
-Network connections and listening sockets
-
-Logged-in users and active sessions
-
-Event log exports (EVTX) and Event Log view events
-
-Registry hives (read-only; live via RegistrySearchProvider, offline via OfflineHiveRegistryProvider with VSS snapshot support)
-
-File system metadata (MFT / USN, where feasible)
-
-VSS (Volume Shadow Copy) is used where available for locked hives/artifacts; fallback to live paths on failure. See VssSnapshotService in Core/Snapshot.
-
-Collectors must:
-
-Detect current privilege level
-
-Gracefully degrade if permissions are insufficient
-
-Log all actions with timestamps
-
-3.2 Parser Layer
-
-Responsibility:
-
-Transform raw artifacts into structured, normalized formats
-
-Preserve original data fidelity
-
-Avoid analytical judgments
-
-Examples:
-
-EVTX → structured JSON
-
-Registry hive → key/value records
-
-MFT records → parsed metadata entries
-
-Parsers must not:
-
-Filter data based on suspicion
-
-Discard records unless explicitly malformed
-
-3.3 Analyzer Layer
-
-Responsibility:
-
-Perform correlation and interpretation
-
-Generate timelines and behavioral indicators
-
-Highlight anomalies with explicit uncertainty
-
-Analyzer outputs may include:
-
-Timeline reconstruction
-
-Persistence mechanism indicators
-
-Lateral movement hints
-
-ATT&CK technique mapping (non-assertive)
-
-Analyzer logic must explicitly distinguish:
-
-Observed facts
-
-Technical inference
-
-Unknown or missing data
-
-4. Execution Model
-
-Portable executable (single file)
-
-No installation or persistence
-
-Single-run execution
-
-Explicit output directory specified at launch
-
-No background services or scheduled tasks
-
-5. Key Components
-
-- **Index**: InMemoryActivityIndex (configurable max events, batch eviction, TrimAllQueues). IActivityIndex for correlation.
-- **Snapshot**: VssSnapshotService (pre-check admin/VSS service, WMI error mapping, partial success, HasSnapshotForPath); SnapshotExporter for export.
-- **UI state**: MainViewModel holds tab selection (SelectedDynamicTabIndex, SelectedStaticTabIndex) bound to TabControls; exposes CurrentContentKey (derived from indices) so MainWindow drives SharedContentArea and toolbar from a single key; reduces coupling.
-- **ViewRegistryService**: View instances and detached-window state are held in WinDFIR.UI.Services.ViewRegistryService; MainWindow registers views and uses the service for Get*View / Detach/Restore, allowing a future Docking implementation to replace the service. See TECH_DEBT §2, §4.
-- **Session persistence**: SessionPersistence (Core/Snapshot) saves/restores activity index to %AppData%\HostWitness\last_session on exit/start and via File → Save session now. See TECH_DEBT §3.
-- **UI startup**: MainWindow_Loaded forces StaticTabControl.SelectedIndex=0 (System Info), DynamicTabControl.SelectedIndex=-1; default content is System Info.
-- **Detached toolbar**: CreateDetachedToolBar builds icon-only buttons (Play/Clear/Refresh/Restore/Resolve/States/TCP·UDP) from DynamicToolBar resources; aligned with main window toolbar.
-
-6. Extensibility
-
-The architecture supports future extension via:
-
-Collector-level modularization
-
-Configuration-driven enable/disable of collectors
-
-Clear interface contracts between stages
-
-7. Technical Debt (Documented)
-
-**Registry provider**: Hybrid. Live API + P/Invoke (RegQueryInfoKey, SafeHandle) in RegistrySearchProvider; marked as transitional. **Current product decision**: retain Live Registry only as an **explicit opt-in non-forensic inspector**, not part of the default stable forensic workflow. **Live** is allowed only when `RegistryLivePolicy.IsLiveRegistryEnabled` is true (dual opt-in in `UiSettings`); UI and Agent use this gate; manifest uses `CollectionMetadataBuilder.IsLiveRegistryEnabled` (forwards to the same policy). Forensics should prefer **Offline Hive** (OfflineHiveRegistryProvider with VSS snapshot). Long term, reevaluate whether to remove Live Registry in a major version. See `docs/TECH_DEBT.md` §1; **product decision priority** (retain vs remove Live path) in `docs/TECH_DEBT.md` **中長期排程** item 1.
-
-**UI coupling**: MainViewModel holds tab selection and exposes **CurrentContentKey**; view instances and Detach state are in **ViewRegistryService** (MainWindow uses the service for resolution). See `docs/TECH_DEBT.md` §2, §4.
-
-**Index persistence**: Session save/restore (last_session) implemented; full persistence (e.g. SQLite) optional and **must follow the pre-implementation decision framework** in `docs/TECH_DEBT.md` §3 (product role, canonical store, schema version, migration, golden samples). **Docking**: ViewRegistryService allows future replacement; full Docking UI optional. See `docs/TECH_DEBT.md` §3–4.
+This document describes how HostWitness is put together as of **v1.3.1**: the projects, the data model, the collection pipeline, the snapshot bundle, and the case repository. Behavioural bounds of each artifact (what is and is not decoded) are in [LIMITATIONS.md](LIMITATIONS.md); forensic assumptions are in [FORENSIC_ASSUMPTIONS.md](FORENSIC_ASSUMPTIONS.md).
 
 ---
 
-*Document last updated: 2026-03-20 (Registry Live formal product decision cross-link); 2026-03-20 (TECH_DEBT §3 Index persistence decision framework cross-link); 2026-03-20 (RegistryLivePolicy gate); 2026-03-05 (ViewRegistryService, SessionPersistence, TECH_DEBT §2–4 update); 2026-02-02 (UI startup, detached toolbar, LIMITATIONS §14).*
+## 1. Design principles
+
+- **Portable, single-run tool.** One self-contained executable; no installer, service, scheduled task or other persistence on the investigated host. The tool writes only to an output directory the analyst chooses (and its own `%AppData%\HostWitness` settings/session folder).
+- **Read-only collection.** Providers read live APIs and files. Locked files are read through VSS or a private temp copy; evidence files are never opened for write.
+- **Degrade, don't fail silently.** Missing privileges, a stopped VSS service, ETW drops, index eviction and partial copies are recorded as warnings and carried into the snapshot manifest, so "not seen" is never presented as "not present".
+- **Recover only what is reliable.** Parsers for undocumented or version-dependent formats (BITS blobs, the WMI repository, `TaskCache` `DynamicInfo`) extract what they can verify and leave fields empty rather than guess.
+- **Fact vs. inference.** Collected events describe what a source reported. Analysis (cross-source anomalies, trust assessment) produces separate, explicitly advisory output with its own confidence.
+- **Forensic-first defaults.** Offline hive parsing and the strict profile are the default; the live registry inspector and process dumps are opt-in and flagged as non-forensic.
+
+---
+
+## 2. Solution layout
+
+| Project | Output | Responsibility |
+|---|---|---|
+| `WinDFIR.Core` | library | Data model, normalization, activity index, MFT parser and raw disk access, VSS, snapshot export/import/verification, collection metadata and trust assessment, cross-source analysis, case repository (sinks and intake) |
+| `WinDFIR.Providers` | library | Collectors (`IProvider` implementations) and artifact parsers (`Parsers/`) |
+| `WinDFIR.UI` | `HostWitness.exe` | WPF desktop app: live views, timeline, MFT, snapshot open/export, publishing |
+| `WinDFIR.Agent` | `HostWitness.Agent.exe` | Headless console collector: runs providers for a fixed time, exports a snapshot, optionally publishes it |
+| `WinDFIR.Tests` | — | xUnit tests (references Core, Providers and UI) |
+
+Dependency direction is one-way: `UI` and `Agent` → `Providers` → `Core`. Core has no dependency on Providers or UI. Versions are set once in `Directory.Build.props`; `publish.cmd` is the build/test/publish entry point.
+
+Main third-party packages: `Registry` (offline hive parsing), `OpenMcdf` (Jump List compound files), `ManagedEsent` (ESE databases via the OS `esent.dll`), `Microsoft.Data.Sqlite` / `SQLitePCLRaw` (browser history, SQLite export), `System.Management` (WMI), `System.Diagnostics.EventLog`.
+
+---
+
+## 3. Data flow
+
+```
+              ┌────────────────────────── WinDFIR.Providers ──────────────────────────┐
+ live APIs ──►│ LiveProcess, NetConnection, LiveService, ETWMonitor, EventLog, ...    │
+ files     ──►│ OfflineHive, Prefetch, JumpList, RecentLnk, BrowserHistory, Tasks,... │
+ offline   ──►│ .evtx, SRUDB.dat, qmgr.db, OBJECTS.DATA  (Parsers/ do the decoding)   │
+              └──────────────┬─────────────────────────────────────────────────────────┘
+                             │ IProvider.EventProduced (ActivityEvent)
+                             ▼
+               ActivityEventNormalizer.Normalize
+                             ▼
+               IActivityIndex  (InMemoryActivityIndex; capped, evicting)
+                 │        │                  │
+                 │        │                  └──► UI views (timeline, process, TCP, ...) via a bounded UI queue
+                 │        └──► Cross-source analyzers ──► Anomaly events added back to the index
+                 ▼
+          SnapshotExporter ──► snapshot bundle (timeline/entities/manifest/raw/hashes.txt)
+                                   │
+                                   ├──► SnapshotImporter + SnapshotIntegrityVerifier ──► SnapshotActivityIndex (read-only review)
+                                   ├──► CollectionTrustReport (red/amber/green)
+                                   └──► IArtifactSink ──► central case repository
+```
+
+The MFT is a separate path: `RawDiskReader` reads `$MFT` bytes and `MftParser` produces `MftEntry` records that the MFT view displays directly. MFT entries are not converted into `ActivityEvent`s.
+
+---
+
+## 4. Data model (`Core/Entities`, `Core/Normalization`)
+
+Every collected fact is an **`ActivityEvent`**:
+
+| Field | Meaning |
+|---|---|
+| `Timestamp` | UTC time of the activity |
+| `Category` / `Action` | What happened, e.g. `Process`/`Start`, `Network`/`Connect`, `Persistence`, `Anomaly` |
+| `SubjectUser`, `SubjectProcess` | Who did it (`UserKey`, `ProcessKey`) |
+| `ObjectFile`, `ObjectRegistry`, `ObjectNetworkFlow`, `ObjectUrl` | What it was done to |
+| `Evidence` | List of `EvidenceRef` pointing at the source (log record, file, registry path); exported bundles rewrite these to files under `raw/` |
+| `Fields` | Source-specific key/value data (e.g. `OfflineHiveDecoded=BAM`, `TaskCache_LastRunUtc`) |
+| `Confidence` | `High` / `Medium` / `Low` |
+| `Summary` | Human-readable one-liner |
+
+Older members (`EventType`, `LegacyEvidence`, `ProcessKey`, `NetworkKey`) are `[Obsolete]` and kept only for compatibility.
+
+**Entity keys** make events correlatable across sources. `KeyGenerator` builds them:
+
+- `ProcessKey` from boot ID + PID + create time, so PID reuse across reboots or within a session does not merge unrelated processes (`BootIdProvider` supplies the boot ID).
+- `UserKey` from SID; `FileKey` from volume serial + file ID / path / hash; `RegistryKey` from a normalized path; `NetworkFlowKey` from the connection tuple; `HostKey` from machine SID + hostname.
+
+`ActivityEventNormalizer` maps provider action names onto the canonical set (`Start`, `Stop`, `Open`, ...), keeping the original in `Fields["OriginalAction"]` when it changes; `TimeNormalizer` converts FILETIME / Unix times to UTC.
+
+---
+
+## 5. Collection layer (`WinDFIR.Providers`)
+
+### 5.1 Provider contract
+
+```csharp
+public interface IProvider
+{
+    string Name { get; }
+    Task StartAsync(CancellationToken ct = default);
+    Task StopAsync(CancellationToken ct = default);
+    event EventHandler<ActivityEvent>? EventProduced;
+}
+```
+
+Live providers keep producing events until stopped; static providers enumerate their source once after start. `ProviderLifecycleHelper` starts a provider set as a unit: if one fails to start, those already started are stopped and a `ProviderStartException` carries both the start error and any rollback errors. Stop errors are collected and returned rather than thrown.
+
+### 5.2 Providers
+
+| Group | Providers |
+|---|---|
+| Live system state | `LiveProcessProvider` (with token and Authenticode helpers), `NetConnectionProvider`, `LiveServiceProvider`, `ProcessApiCrossCheckProvider`, `BootIdProvider` |
+| Live activity | `ETWMonitorProvider` (process, file, registry, network subsets), `EventLogProvider` (live channels or offline `.evtx`) |
+| Registry | `OfflineHiveRegistryProvider` (default; SYSTEM/SOFTWARE/NTUSER/USRCLASS, via VSS or raw disk), `RegistrySearchProvider` (live, opt-in) |
+| File-system artifacts | `PrefetchProvider`, `JumpListProvider`, `RecentLnkProvider`, `BrowserHistoryProvider`, `ScheduledTaskProvider`, `StartupFolderProvider`, `PowerShellHistoryProvider` |
+| Offline databases (opt-in) | `SrumProvider` (`SRUDB.dat`), `BitsProvider` (`qmgr.db`), `WmiProvider` (`OBJECTS.DATA`) |
+| Other | `ProcessMemoryDumper` (on-demand minidump/full dump, not a provider), `StubProvider` (test pipeline) |
+
+Format decoding lives in `Providers/Parsers/` (Amcache, AppCompatCache, BAM/DAM, BITS, DestList, LNK, Prefetch, RecentDocs, PSReadLine, Scheduled Task XML, SRUM, TaskCache, UserAssist, WMI). `OfflineRegistryPersistenceEnrichment` adds decoded fields to offline-hive persistence events. `EseDatabaseReader` is the shared ESE reader: it copies the database to a private temp file and attaches it read-only with recovery off, so dirty-shutdown copies can be read without modifying evidence.
+
+### 5.3 Back-pressure and drop accounting
+
+- **ETW:** kernel callbacks enqueue lightweight captures into a bounded queue drained by a worker. High-frequency categories are throttled; queue overflow is counted as `BurstQueue`. Totals are exposed through `GetEtwThrottleStats` (`EtwThrottleStats`) and reported in the status bar, system events and the manifest.
+- **Index:** `InMemoryActivityIndex` has a configurable cap (`Index.MaxEvents`, default 200,000; 0 = unbounded) and evicts the oldest events in batches; evicted counts are reported.
+- **UI:** events for display go through a bounded UI queue. When rendering falls behind, excess display events are dropped (`uiBackpressureDroppedTotal`). The index still contains them.
+
+`LiveCollectionAssessor` turns index eviction (permanent loss) and UI drops (display only) into a red/amber/green live-session status.
+
+---
+
+## 6. Index layer (`Core/Index`)
+
+`IActivityIndex` is the query surface for every view and for analysis: lookups by process, user, file, network flow, time range, category/action and field value, plus `AddEvent` and `Clear`.
+
+| Implementation | Use |
+|---|---|
+| `InMemoryActivityIndex` | Live collection. Thread-safe concurrent collections with secondary indexes per key type; capped with batch eviction; `TrimAllQueues` periodically reclaims memory from secondary indexes. |
+| `SnapshotActivityIndex` | Read-only index over a loaded snapshot or SQLite page. `AddEvent` is a no-op. |
+
+`NetworkStatsAggregator` aggregates per-connection byte/packet counts from ETW network events for the Live TCP view.
+
+---
+
+## 7. Analysis layer (`Core/Analysis`)
+
+Cross-source anomaly detection compares a live API view with a raw/offline view of the same objects and emits `Category="Anomaly"` events at advisory confidence:
+
+| Analyzer | Live / first view | Raw / second view |
+|---|---|---|
+| `CrossSourceServiceAnalyzer` | WMI `Win32_Service` (`LiveServiceProvider`) | SYSTEM hive `Services` (Win32 services only) |
+| `CrossSourceTaskAnalyzer` | On-disk Task XML | Registry `TaskCache` |
+| `CrossSourceRunKeyAnalyzer` | Live registry `Run` keys (only when live registry is enabled) | Offline hive `Run` keys |
+| `ProcessApiCrossCheckProvider` | Native process list | WMI `Win32_Process` (re-confirmed to filter process churn) |
+
+`CrossSourceAnomalyDetector` holds the shared comparison logic (`MissingFromLive` / `MissingFromOffline`). `OfflineValueDecoder` converts the offline hive provider's hex-rendered values back into strings and integers for comparison. The three index-based analyzers run automatically in the Agent before export and on demand in the UI (`Advanced ▸ Cross-Source Anomalies...`); the process check runs during collection because it needs both live APIs.
+
+---
+
+## 8. Snapshot layer (`Core/Snapshot`)
+
+### 8.1 Bundle format
+
+`SnapshotExporter` writes a `snapshot_*` folder:
+
+```
+snapshot_<timestamp>/
+├── timeline.json     # events (written incrementally to limit peak memory)
+├── entities.json     # entity keys referenced by the events
+├── manifest.json     # collection metadata (below)
+├── raw/              # copied evidence files (hives, .evtx, srum/, bits/, wmi/, browser DBs, ...)
+└── hashes.txt        # SHA-256 of every file above
+```
+
+Export and session save are capped at 500,000 events per run. Export **fails** rather than writing an incomplete `hashes.txt` if any copied raw file cannot be hashed. Locked artifacts are copied through VSS when `UseVssSnapshots` is on.
+
+`manifest.json` is assembled by `CollectionMetadataBuilder` and includes a stable `collectionId` (GUID), `modeProfile`, the `preflight` report (`PreflightReport`: admin, VSS state, output directory writability, free space, enabled providers), `collectionSummary` (event counts and caps, artifact copy completeness, ETW and UI drop totals), registry mode, tool version (`ToolVersionProvider`) and `knownLimitations`.
+
+### 8.2 Opening and reviewing
+
+- `SnapshotIntegrityVerifier` checks `hashes.txt` in both directions (every listed file matches, and no undeclared files exist). The UI warns before loading an unverified or failed bundle.
+- `SnapshotImporter` loads `timeline.json` into a `SnapshotActivityIndex` and confines evidence references to the bundle's own `raw/` directory.
+- `CollectionTrustReport` reads only the manifest and produces a red/amber/green assessment per dimension (integrity, truncation, ETW drops, UI drops, artifact copies, VSS source, preflight, privilege, registry mode); missing fields are `UNKNOWN` and treated as caution. The UI shows it in the Collection Trust window.
+- `SnapshotMerger` merges the live index into an export index and computes baseline-vs-snapshot diffs.
+
+### 8.3 Other persistence
+
+- `SqliteIndexPersistence` exports an index to SQLite (batched inserts in one transaction) and loads it back in pages for offline query.
+- `SessionPersistence` saves and restores the live index to `%AppData%\HostWitness\last_session` (`meta.json` + `timeline.json`); restore is still bounded by `Index.MaxEvents`.
+- `VssSnapshotService` creates shadow copies through WMI, with admin/service pre-checks, mapped error codes, per-volume partial success and `HasSnapshotForPath` to tell VSS paths from live ones.
+
+---
+
+## 9. Case repository (`Core/Repository`)
+
+Bundles from many hosts can be gathered into one repository laid out as `<repo>/<hostname>/<collectionId>/`.
+
+| Type | Role |
+|---|---|
+| `IArtifactSink` | `PublishBundleAsync(bundleDir)` → `BundlePublishResult` (`Published`, `AlreadyPresent`, `Failed`); failures are results, not exceptions |
+| `FileSystemArtifactSink` | Local, UNC or mounted-bucket target. Verifies the source bundle, stages into `.partial`, copies only missing or changed files, verifies the copy, then renames atomically |
+| `HttpArtifactSink` | Uploads to an intake server (contract in `HttpIntakeContract`) with an optional bearer token |
+| `BundleIntakeService` | Transport-agnostic server side: stages received files per collection, then finalizes through `FileSystemArtifactSink` so HTTP and file publishes share one integrity gate |
+| `HttpListenerBundleIntakeServer` | Thin HTTP front for the intake service; `IntakeAuth` does constant-time token comparison |
+| `ArtifactSinkFactory` | Picks the sink from the target (`http(s)://` → HTTP, anything else → filesystem) |
+| `BundleLayout`, `KeyedAsyncLock` | Bundle discovery (newest `snapshot_*`), path sanitizing (reserved device names), and reference-counted per-collection locking |
+
+Publishing is integrity-gated, idempotent on `collectionId`, and resumable. The intake server has no built-in TLS or upload limits; deployment guidance is in `docs/CaseRepositoryIntake說明.md`.
+
+---
+
+## 10. Low-level I/O and MFT (`Core/IO`, `Core/Mft`)
+
+- `RawDiskReader` reads sectors from `\\.\PhysicalDriveN` and loads `$MFT` from a volume with an ordered fallback: raw volume → backup-privilege direct read (`BackupPrivilege`) → VSS. Each read is capped at 100 MB (`MftReadLimitBytes`, `RawReadLimitBytes`), and partial sources are labeled.
+- `MftParser` detects the record size (1024/4096), parses records into `MftEntry` (standard-information and file-name timestamps, in-use/deleted, time-stomp suspicion), and rebuilds full paths per source.
+
+---
+
+## 11. Hosts
+
+### 11.1 Agent (`WinDFIR.Agent/Program.cs`)
+
+A linear run: parse arguments (output directory, collection seconds, `--providers=`, `--evtx/--srum/--bits/--wmi`, `--repo`, `--repo-token`) → build the provider set → subscribe each provider's events through the normalizer into an `InMemoryActivityIndex` → start providers → wait → stop providers → run the cross-source analyzers → export a snapshot → optionally publish it. Exit codes: 0 success, 1 export/general failure, 2 provider stop failure (export is skipped), 3 publish failure (the local bundle is intact).
+
+### 11.2 Desktop UI (`WinDFIR.UI`)
+
+- **`MainWindow`** owns the live index, provider lifecycle, the UI event queue and refresh timers, snapshot open/export, SQLite export/load, session save/restore, publishing and the status bar diagnostics.
+- **ViewModels** (`ViewModels/`) back each view: timeline, live stream, process (live and static), live TCP, network, event log, autorun, Amcache, Prefetch, recent files, browsing history, system info, MFT (`MftViewModel` with one `MftTabViewModel` per source plus the merged "All sources" tab), and settings. `MainViewModel` holds tab selection and exposes `CurrentContentKey`, which drives the shared content area and toolbar.
+- **`ViewRegistryService`** holds view instances and detached-window state, so detaching and restoring tabs does not live in `MainWindow` and a docking implementation could replace it later.
+
+### 11.3 Settings and policy (`Core/Settings`)
+
+`HostWitnessSettings` is loaded from `%AppData%\HostWitness\settings.json`: `Index` (event cap), `ProcessCache` (event-log/ETW process cache policy and the ETW throttle rate) and `Ui` (display options, raw hive sources, live-registry opt-in). `RegistryLivePolicy` is the single gate for the live registry inspector (dual opt-in in UI settings); the UI, Agent and manifest (`CollectionMetadataBuilder.IsLiveRegistryEnabled`) all consult it. `LayoutPersistence` stores window layout.
+
+---
+
+## 12. Testing
+
+`WinDFIR.Tests` covers the parsers (with ground-truth comparisons against JLECmd / SrumECmd output and malformed-input robustness tests), offline hive decoding, event log mapping, snapshot export/import/security, collection metadata and trust, cross-source analyzers, the case repository sinks and HTTP intake, index and ETW pressure, and pure UI helpers such as the merged MFT builder. Run it through `publish.cmd -SkipPublish` or `dotnet test`. Validation procedures against real artifacts are in [VALIDATION_PLAYBOOK.md](VALIDATION_PLAYBOOK.md).
+
+---
+
+## 13. Known structural debt
+
+- **`MainWindow.xaml.cs` is large (about 4,600 lines).** Provider orchestration, snapshot/session handling and publishing still live in the window's code-behind rather than in services or view models. New features should go into Core services or view models, not the window.
+- **Live registry** (`RegistrySearchProvider`) mixes the .NET registry API with P/Invoke and is kept only as an opt-in, non-forensic inspector; whether to remove it in a major version is open.
+- **Obsolete `ActivityEvent` / `IActivityIndex` members** remain for compatibility and can be removed once no caller uses them.
+
+Details and priorities: [TECH_DEBT.md](TECH_DEBT.md).
+
+---
+
+*Document last updated: 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*
