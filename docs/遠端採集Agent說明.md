@@ -4,7 +4,7 @@
 
 **HostWitness.Agent** 為無 UI 主控台程式，使用與 HostWitness 相同的採集管道（Providers），執行一段時間後將結果匯出為 Snapshot（timeline/entities/manifest/raw 等），供遠端部署與回傳使用。
 
-> 範圍註記：`HostWitness.Agent` 目前保留於專案中，但不納入本輪 stable update 的完成條件；現階段穩定版驗收先以 UI / Core 本機流程為主。Agent 強化、遠端部署驗證與獨立採集 SOP 延後至未來更新項目。
+> 範圍註記：自 v1.3.0 起，`HostWitness.Agent` 為正式發布功能，支援採集後以 `--repo` 將已驗證的 bundle 發布到中央 case repository（檔案系統或 HTTP intake）。工具本身**不含**遠端部署機制（需自行以既有管理工具複製與執行），遠端部署驗證與標準化採集 SOP 仍列為未來更新項目。
 
 ## 建置與發布
 

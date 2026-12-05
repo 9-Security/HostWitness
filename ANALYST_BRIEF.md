@@ -1,6 +1,6 @@
 # HostWitness — Analyst Brief & Positioning
 
-This document summarizes how HostWitness fits into Windows incident response workflows, its practical strengths and limits, and **enhancement goals** targeted for upcoming releases. It is based on the project’s published documentation and source code (source is not distributed in this public repository).
+This document summarizes how HostWitness fits into Windows incident response workflows, its practical strengths and limits, and **enhancement goals** for upcoming releases. It reflects **v1.3.1** and is based on the project's documentation and source code, both of which are in this repository.
 
 ---
 
@@ -12,32 +12,51 @@ HostWitness is best placed on the **front line of Windows incident response**—
 
 ## Practical value
 
-- **Initial intrusion assessment and scoping.** Live Process, Live TCP, ETW, and Event Log help surface active processes, connections, and traces of PowerShell, WMI, Task Scheduler, Sysmon, and related activity.
-- **Reconstructing execution chains.** Browser History, Recent LNK, Jump List, Prefetch, Amcache, and Timeline together can link download, open, execution, and user interaction.
-- **Persistence hunting.** Offline Hive coverage includes Run/RunOnce, Services, Winlogon, IFEO, StartupApproved, UserAssist, ShimCache, and similar keys—useful for common malware and LOLBins.
-- **Dropped files and anti-forensics.** MFT views support in-use vs deleted paths, full paths, timestamp deltas, and time-stomp suspects.
-- **Handoff and downstream analysis.** Snapshot / SQLite export is not a raw file dump alone: it carries `modeProfile`, preflight output, `collectionSummary`, drop counts, and known limitations—supporting **defensibility** in reporting.
+- **Initial intrusion assessment and scoping.** Live Process, Live TCP, ETW, and Event Log help surface active processes, connections, and traces of PowerShell, WMI, Task Scheduler, Sysmon, and related activity. Exported `.evtx` files from another host or a VSS copy can be loaded offline.
+- **Reconstructing execution chains.** Browser History, Recent LNK, Jump List (including DestList), Prefetch, Amcache, BAM/DAM last-execution, PowerShell (PSReadLine) history, and Timeline together can link download, open, execution, and user interaction.
+- **Persistence hunting.** Offline Hive coverage includes Run/RunOnce, Services, Winlogon, IFEO, StartupApproved, UserAssist, ShimCache, and similar keys. Startup folders, on-disk Scheduled Task XML, the registry `TaskCache`, and WMI event subscriptions (`OBJECTS.DATA`) are covered too.
+- **Spotting hiding and tampering.** Cross-source anomaly detection compares live API views with raw/offline sources (services, scheduled tasks, Run keys, processes) and flags discrepancies as advisory leads.
+- **Dropped files and anti-forensics.** MFT views support in-use vs deleted paths, full paths, timestamp deltas, and time-stomp suspects, per volume or in a merged "All sources" view.
+- **Usage and transfer evidence.** SRUM (`SRUDB.dat`) gives per-app network and resource usage; BITS (`qmgr.db`) recovers queued download URLs and destinations.
+- **Handoff and downstream analysis.** Snapshot / SQLite export is not a raw file dump alone: it carries `modeProfile`, preflight output, `collectionSummary`, drop counts, and known limitations, which supports **defensibility** in reporting. Bundles can be published to a central case repository for multi-host engagements.
 
 ---
 
 ## Strengths
 
-- **Single-pane Windows DFIR workstation:** live triage, offline hive, MFT, snapshot packaging, and portable SQLite fit in one workflow.
-- **Clear separation of Forensic Strict vs Triage Fast**, with Live Registry and Create Dump called out as non-forensic / high-risk—useful for knowing what can serve as an evidence baseline vs triage-only aids.
-- **Snapshot integrity:** hashes are verified before opening a snapshot; raw / evidence references are constrained to the bundle, reducing contamination during offline review.
+- **Single-pane Windows DFIR workstation:** live triage, offline hive, MFT, offline ESE/CIM artifacts, snapshot packaging, and portable SQLite fit in one workflow.
+- **Clear separation of Forensic Strict vs Triage Fast**, with Live Registry and Create Dump called out as non-forensic / high-risk. This tells analysts what can serve as an evidence baseline and what is a triage-only aid.
+- **Snapshot integrity:** hashes are verified before opening a snapshot, and raw / evidence references are constrained to the bundle, which reduces contamination during offline review.
+- **Collection trust is visible, not buried:** a red/amber/green **Collection Trust** window summarizes manifest caveats (event-cap truncation, ETW drops, UI backpressure, artifact-copy completeness, VSS source, preflight issues, privilege). A live-session status warning flags truncation while collecting.
+- **Conservative parsers:** where a format is undocumented or version-dependent (BITS blobs, WMI repository, TaskCache `DynamicInfo`), parsers extract only what they can recover reliably and leave a field empty rather than fabricate it. Parsers are validated against EZ-tools / SrumECmd output and fuzzed.
 - **Sensible MFT acquisition order:** raw volume → Backup privilege → VSS fallback aligns with common DFIR field practice.
-- **Analyst-friendly drill-down:** pivoting from a process into the Timeline matches how responders often work—centering on a PID or process chain for correlation.
+- **Analyst-friendly drill-down:** pivoting from a process into the Timeline matches how responders often work, centering on a PID or process chain for correlation.
+- **Multi-host evidence gathering:** the Agent and the UI can publish finished bundles to a shared folder or an HTTP intake server. Publishing is integrity-gated, idempotent (keyed by `collectionId`), and resumable.
 
 ---
 
 ## Limitations
 
-- **Still fundamentally live response.** Documentation states there is no point-in-time consistency; **kernel rootkits, firmware persistence, hypervisor-level attacks, and fully hidden processes** are not reliably detected. Against advanced adversaries it must not be treated as the only evidence source.
-- **ETW throttling, bounded ingest queues, UI backpressure, and snapshot/export caps (e.g. ~500k events)** mean that on very noisy hosts **“not seen” does not mean “not present.”**
-- **Live Registry and Create Dump** add value but increase **disturbance and dispute risk**; without strict SOP, triage features can be misused as if they were a forensic baseline.
-- **MFT:** single-shot size limits (~100 MB), no cross-volume merged view, and unusual record layouts may still need external tools—think **rapid verifier**, not a full NTFS deep dive.
-- **Remote Agent** exists but is **outside the current stable scope** in project docs; standardized remote collection at scale is not yet a finished product story.
-- **Some high-value artifacts are only partially covered** (e.g. BITS, WMI, SRUM may appear more as registry indicators than full **BITS database**, **WMI repository**, or **SRUDB.dat** parsing).
+- **Still fundamentally live response.** There is no point-in-time consistency; **kernel rootkits, firmware persistence, hypervisor-level attacks, and fully hidden processes** are not reliably detected. Cross-source anomaly checks raise the adversary's cost, but they compare user-mode views and are a tripwire, not a guarantee. Against advanced adversaries HostWitness must not be the only evidence source.
+- **ETW throttling, bounded ingest queues, UI backpressure, and snapshot/export caps (about 500k events)** mean that on very noisy hosts **"not seen" does not mean "not present."** The Collection Trust view makes these caveats visible but does not remove them.
+- **Live Registry and Create Dump** add value but increase **disturbance and dispute risk**. Without a strict SOP, triage features can be misused as if they were a forensic baseline.
+- **MFT:** each raw read is still capped at 100 MB (partial sources are clearly labeled), and unusual record layouts may need external tools. Treat it as a **rapid verifier**, not a full NTFS deep dive.
+- **Triage-depth decoding for some artifacts.** BITS and WMI parsing use conservative string extraction: they recover URLs, paths, names, filters and bindings, but not BITS transfer state/byte counts/per-transfer times or the WMI consumer's command payload. SRUM timestamps are hourly buckets. SRUM, BITS and WMI parsing are opt-in, and one session cannot open ESE databases with different page sizes (restart the app to switch).
+- **Remote collection is a building block, not an orchestration product.** The Agent and case repository ship, but there is no built-in remote deployment. The HTTP intake has no built-in TLS or upload size/rate limits (run it on a trusted LAN or behind a TLS-terminating reverse proxy). The Agent documentation still treats remote-deployment validation and a collection SOP as future work.
+- **Release binaries are self-signed.** Windows SmartScreen shows an "unknown publisher" prompt, so verify SHA-256 hashes before running (see `docs/VERIFY_AND_SMARTSCREEN.md`).
+
+---
+
+## Delivered since the previous brief
+
+These items were enhancement goals in the earlier version of this brief and have shipped (v1.1.0–v1.3.1):
+
+- **Collection trust dashboard** (red/amber/green manifest caveats) and a live-session truncation warning.
+- **Attack-chain artifact gaps closed:** WMI subscriptions (`OBJECTS.DATA`), BITS (`qmgr.db`), SRUM (`SRUDB.dat`), Scheduled Task XML, `TaskCache`, Startup folders, PowerShell history, BAM/DAM, offline `.evtx`, and a fixed Jump List DestList parser.
+- **Cross-volume merged MFT view.**
+- **Cross-source anomaly detection** for services, scheduled tasks, Run keys, and processes.
+- **Central case repository** (filesystem and HTTP intake) with integrity-gated, idempotent, resumable publishing.
+- **Supply-chain hardening:** the SQLite CVE-2025-6965 fix, and all projects report zero vulnerable packages.
 
 ---
 
@@ -47,38 +66,43 @@ The items below are **planned strengthening targets** for future versions—not 
 
 ### P1 — High priority
 
-- **Collection trust dashboard:** surface `wasEventCountCapped`, `etwDroppedEventTotal`, `uiBackpressureDroppedTotal`, VSS fallback, and incomplete artifact copies as a **red/amber/green** risk view so analysts do not miss manifest-level caveats.
-- **Close common attack-chain gaps:** deepen support for **WMI subscription repository**, **BITS jobs database**, **SRUDB.dat**, **Scheduled Tasks XML**, **Startup folder**, **PowerShell ConsoleHost history**, **BAM/DAM**, and similar artifacts—these often beat adding yet another generic parser for field value.
+- **Analyst-first pivots / detection:** built-in workflows such as **suspicious PowerShell**, **new dropped executables**, **first execution after persistence**, and **download-then-execute**, with optional mapping to **MITRE ATT&CK**.
+- **Trusted distribution:** code signing from a recognized CA (open-source signing is planned) so released binaries no longer trigger the "unknown publisher" warning.
 
 ### P2 — Medium priority
 
-- **Remote collection productization:** stabilize Agent behavior, return validation, centralized intake, retry/resume, signing, and version control to support real multi-host incidents.
-- **Analyst-first pivots / detection:** built-in workflows such as **suspicious PowerShell**, **new dropped executables**, **first execution after persistence**, **download-then-execute**, with optional mapping to **MITRE ATT&CK**.
+- **Remote collection hardening:** remote-deployment validation, a collection SOP, and intake upload limits, built on the existing Agent and case repository.
+- **Deeper artifact decoding:** WMI consumer payloads (a full CIM repository parse), BITS transfer state and timestamps, and image-path value comparison in the cross-source services check.
 
 ### P3 — Longer term
 
-- **Lower-layer anti-evasion:** direct EVTX / VSS copy paths, more raw-artifact parsers, and richer process/module/thread/handle views—reducing over-reliance on live APIs against userland hooking or high-evasion samples.
+- **Lower-layer anti-evasion:** direct EVTX / VSS copy paths, more raw-artifact parsers, removal of the single-read MFT cap, and richer process/module/thread/handle views. These reduce over-reliance on live APIs against userland hooking or high-evasion samples.
 
 ---
 
 ## One-line summary
 
-HostWitness is a strong **first stop** and **evidence handoff point** for Windows host IR—excelling at **integrated, defensible snapshot workflows**; it inherits **live-tool blind spots** and **uneven depth on some artifacts**, so **high-adversary or large-scale** incidents still need **lower-level acquisition** and **mature remote collection**.
+HostWitness is a strong **first stop** and **evidence handoff point** for Windows host IR. It excels at **integrated, defensible snapshot workflows** and now covers the common attack-chain artifacts and multi-host evidence gathering. It still inherits **live-tool blind spots** and decodes some artifacts only at triage depth, so **high-adversary** incidents still need **lower-level acquisition**.
 
 ---
 
 ## References
 
-Paths refer to the **full project tree** (documentation and source). They are **not** part of this public, documentation-only repository.
+Paths are relative to the repository root.
 
 | Area | Reference |
 |------|-----------|
-| Scope / agent | `README.md` (stable scope note) |
-| Limits | `docs/LIMITATIONS.md` |
+| Limits & artifact bounds | `docs/LIMITATIONS.md` |
+| Forensic assumptions | `docs/FORENSIC_ASSUMPTIONS.md` |
+| Release history | `docs/RELEASE_NOTES_1.1.0.md` – `docs/RELEASE_NOTES_1.3.1.md` |
 | UI / modes | `WinDFIR.UI/MainWindow.xaml.cs` |
 | Event log | `WinDFIR.Providers/EventLogProvider.cs` |
 | Offline hive | `WinDFIR.Providers/OfflineHiveRegistryProvider.cs` |
+| Artifact parsers | `WinDFIR.Providers/Parsers/` |
+| Cross-source anomalies | `WinDFIR.Core/Analysis/CrossSourceAnomalyDetector.cs` |
 | Snapshot export | `WinDFIR.Core/Snapshot/SnapshotExporter.cs` |
 | Collection metadata | `WinDFIR.Core/Snapshot/CollectionMetadataBuilder.cs` |
+| Collection trust | `WinDFIR.Core/Snapshot/CollectionTrustReport.cs` |
 | Raw disk / MFT path | `WinDFIR.Core/IO/RawDiskReader.cs` |
-| Remote Agent | `docs/遠端採集Agent說明.md` |
+| Case repository | `WinDFIR.Core/Repository/`, `docs/CaseRepositoryIntake說明.md` |
+| Remote Agent | `WinDFIR.Agent/Program.cs`, `docs/遠端採集Agent說明.md` |
