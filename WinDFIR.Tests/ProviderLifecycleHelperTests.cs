@@ -166,6 +166,23 @@ public class ProviderLifecycleHelperTests
     }
 
     [Fact]
+    public async Task WaitForOfflineSources_SkippedRecords_MakeStatusIncomplete()
+    {
+        var provider = new OfflineTestProvider("evtx", new[] { "a.evtx" }, Task.CompletedTask, new[]
+        {
+            new OfflineFileResult("a.evtx", 10, null, "2 record(s) could not be decoded and were skipped.", RecordsSkipped: 2)
+        });
+
+        var status = Assert.Single(await ProviderLifecycleHelper.WaitForOfflineSourcesAsync(new IProvider[] { provider }, null));
+
+        Assert.True(status.Files[0].Succeeded);
+        Assert.False(status.Files[0].IsComplete);
+        Assert.False(status.AllFilesParsed);
+        var manifestFile = Assert.Single((List<Dictionary<string, object?>>)OfflineSourceManifest.Build(new[] { status })[0]["files"]!);
+        Assert.Equal(2L, manifestFile["recordsSkipped"]);
+    }
+
+    [Fact]
     public void MergeFileResults_ReportsUnreachedFilesAndDeduplicates()
     {
         var merged = ProviderLifecycleHelper.MergeFileResults(

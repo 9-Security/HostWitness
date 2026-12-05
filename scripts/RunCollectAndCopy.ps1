@@ -133,7 +133,7 @@ $status = @{
     error = $null
     agentExitCode = $null
     exportSkipped = $false
-    offlineIncomplete = $false
+    evidenceIncomplete = $false
     outputDir = $OutputDir
     copyToPath = $CopyToPath
     snapshotName = $null
@@ -163,10 +163,11 @@ try {
     $agentExit = $LASTEXITCODE
     $status.agentExitCode = $agentExit
     if ($agentExit -eq 5) {
-        # Snapshot was exported but offline evidence is incomplete: still copy it (partial evidence is evidence),
-        # then report failure with the Agent's code so automation does not treat the collection as complete.
-        $status.offlineIncomplete = $true
-        Write-Warning "Agent exited with code 5: offline evidence is incomplete (see offlineSources in manifest.json). Copying the snapshot anyway."
+        # Snapshot was exported but evidence is incomplete (live event log read stopped or a core channel unreadable,
+        # index eviction, export cap, or offline files): still copy it (partial evidence is evidence), then report
+        # failure with the Agent's code so automation does not treat the collection as complete.
+        $status.evidenceIncomplete = $true
+        Write-Warning "Agent exited with code 5: the snapshot is missing evidence (see the Agent's 'Evidence is INCOMPLETE' lines and Collection Trust). Copying the snapshot anyway."
     }
     elseif ($agentExit -ne 0) {
         if ($agentExit -eq 2) {
@@ -221,10 +222,10 @@ try {
         }
     }
 
-    if ($status.offlineIncomplete) {
+    if ($status.evidenceIncomplete) {
         $status.success = $false
-        $status.stage = "done_offline_incomplete"
-        $status.error = "Agent exited with code 5 (snapshot exported and copied, but offline evidence is incomplete; see offlineSources in manifest.json)."
+        $status.stage = "done_evidence_incomplete"
+        $status.error = "Agent exited with code 5 (snapshot exported and copied, but evidence is incomplete: e.g. live event log read stopped or Security unreadable without elevation, index eviction, export cap; see Collection Trust)."
         $script:RunCollectFinalExitCode = 5
     }
     else {

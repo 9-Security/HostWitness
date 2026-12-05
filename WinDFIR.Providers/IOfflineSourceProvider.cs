@@ -30,9 +30,14 @@ public interface IOfflineSourceProvider : IProvider
 /// <param name="Records">Events emitted from the file (also when it failed part-way).</param>
 /// <param name="Error">Why the file could not be read completely; null when it was read to the end.</param>
 /// <param name="Warning">Read to the end but something was left out (skipped records, a table cap); null if nothing.</param>
-public sealed record OfflineFileResult(string Path, long Records, string? Error, string? Warning)
+/// <param name="RecordsSkipped">Records that could not be decoded and are not in the snapshot.</param>
+public sealed record OfflineFileResult(string Path, long Records, string? Error, string? Warning, long RecordsSkipped = 0)
 {
+    /// <summary>The file was read to its end (records may still have been skipped; see <see cref="IsComplete"/>).</summary>
     public bool Succeeded => Error is null;
+
+    /// <summary>Read to the end with no record lost (a documented table cap aside).</summary>
+    public bool IsComplete => Error is null && RecordsSkipped == 0;
 }
 
 /// <summary>Thread-safe per-run log of <see cref="OfflineFileResult"/> shared by the offline providers.</summary>
@@ -44,8 +49,8 @@ internal sealed class OfflineFileResultLog
 
     public void Clear() => _results.Clear();
 
-    public void Parsed(string path, long records, string? warning = null) =>
-        _results.Enqueue(new OfflineFileResult(path, records, null, warning));
+    public void Parsed(string path, long records, string? warning = null, long skipped = 0) =>
+        _results.Enqueue(new OfflineFileResult(path, records, null, warning, skipped));
 
     public void Failed(string path, long records, string error) =>
         _results.Enqueue(new OfflineFileResult(path, records, error, null));

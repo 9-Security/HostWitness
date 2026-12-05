@@ -17,7 +17,7 @@
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
 | §10 Obsolete API | ⏸ 保留相容，待移除 |
 | §11 Agent 離線 `--evtx` 受採集計時器截斷 | ✅ 已修正（2026-12-05）：離線檔解析到底、不受 20,000 筆上限、採集前檢查、逐檔結果記入 manifest 與 trust |
-| §12 Live 事件記錄讀取最舊的 20,000 筆 | ❌ **新增**：繁忙主機上可能缺最近事件 |
+| §12 Live 事件記錄讀取最舊的 20,000 筆 | ✅ 已修正（2026-12-05）：改讀最新 20,000 筆，涵蓋範圍記入 manifest 與 trust |
 | `ShellExecute`／`Process.Start` hardening | ✅ 全部集中於 `ShellLaunchHelper`（UI 內已無其他 `Process.Start` 呼叫處） |
 
 ---
@@ -207,15 +207,30 @@
 - Agent 採集前以 `OfflineSourcePreflight` 檢查離線檔（不存在、空檔、資料夾、權限、被鎖、ESE page size 衝突），失敗即以結束代碼 1 結束。
 - 離線證據不完整時 Agent 以結束代碼 `5` 結束（snapshot 仍匯出／發布）；`RunCollectAndCopy.ps1` 照樣複製回傳並以 `5` 結束、狀態檔 `success=false`。
 - Agent 將 `CollectionWarnings` 與 index 淘汰筆數（`indexEvictedEvents`）寫入 manifest 與 stderr。
-- **尚未處理**：live 頻道同樣由舊到新讀取最多 20,000 筆，繁忙主機上可能讀不到最近的事件（見 §12）。
+- live 頻道同樣由舊到新讀取最多 20,000 筆的問題見 §12（已修正）。
 
 ---
 
-## 12. Live 事件記錄讀取最舊的 20,000 筆（新增）
+## 12. Live 事件記錄讀取最舊的 20,000 筆（✅ 已修正 2026-12-05）
 
-**現狀**：`EventLogProvider` 讀 live 頻道時以預設方向（由舊到新）讀取，每頻道達 `MaxEventsPerLog`（20,000）即停止。Security 等頻道超過 20,000 筆時，讀到的是**最舊**的記錄，事件發生當下最近的記錄反而缺漏，manifest 也未標示。
+**原問題**：`EventLogProvider` 讀 live 頻道時由舊到新讀取，每頻道達 `MaxEventsPerLog`（20,000）即停止，超過 2 萬筆的頻道讀到的是**最舊**記錄，最近的事件反而缺漏，manifest 未標示。修正時另發現兩點：live 讀取是一次性快照（約 9 個頻道 × 2 萬筆，實測約 20 秒），同樣會被 Agent 採集計時器截斷（預設 30 秒也可能不夠）；權限不足的頻道（無管理員時的 Security）靜默略過。
 
-**建議處理方式**：live 頻道改為 `ReverseDirection` 由新到舊讀取（保留最新 20,000 筆），或依時間窗口查詢；達上限時在 manifest 與 trust 記錄被截斷的頻道。需注意時間軸排序與既有測試。
+**修正**：
+- 先以 `ReverseDirection` 取得最新 RecordId，再以 XPath `EventRecordID > 最新 − 上限` 正向讀取：保留最新 2 萬筆，且仍由舊到新送出。不直接反向讀取，是因為程序連結需要先看到 4688 建立事件再看到同 PID 的後續事件。
+- 每個頻道記錄 `LiveChannelRead`（讀取筆數、日誌總筆數、是否截斷／完成、錯誤），寫入 manifest `eventLogChannels` 與 `eventLogReadComplete`（UI 與 Agent 匯出皆有）；Collection Trust「Event log coverage」：截斷或無法讀取為黃燈，讀取被中止為紅燈。
+- Agent 等待 live 讀取完成（上限同 `--offline-timeout`），被中止時結束代碼 `5`。
+- 實測（未提權）：System 讀到 RecordId 199,819–219,818（最新 2 萬筆，先前為 179,091 起的最舊 2 萬筆），Application 同樣為最新 2 萬筆；Security 記為 access denied。
+- 假設同一頻道 RecordId 連續；若有缺號，視窗內只會少於 2 萬筆，不會讀到舊記錄。
+
+**Security review（Fable，2026-12-05，範圍 `81fff7b..` 工作目錄）後續修正**：
+- H1：拿掉離線 evtx 上限後，大量事件會讓 index 淘汰**最早放入的 live 證據**，但結束代碼仍為 0 → 淘汰或超過匯出上限時結束代碼 `5`。
+- M1：頻道讀到一半失敗時保留實際讀取筆數；Security／System／Application 無法讀取、任何頻道或離線檔有無法解碼的記錄 → 不完整（結束代碼 `5`、紅燈）。
+- M2：頻道不存在也記錄（核心頻道為錯誤，選用頻道標 not installed）；空的頻道清單不再是綠燈。
+- M3：Collection Trust 對這些欄位改為 fail-closed：缺少、型別錯誤、非物件項目一律視為 Unknown／不完整；Agent 產生的 manifest 缺 `indexEvictedEvents` 為 Unknown。
+- M4／M5：新增 `TextSanitizer`（控制字元與雙向文字字元），用於 Agent 主控台輸出、`CollectionWarnings` 與 Collection Trust 顯示的所有值。
+- M6：`CollectionWarnings` 上限 500 則、每則 500 字；Collection Trust 新增「Collection warnings」黃燈；匯出後的警告也會印出。
+- L2：`--offline-timeout` 限 0–4,000,000。L3：取不到頻道總筆數時以是否套用視窗判斷截斷。L4：UI 載入離線檔顯示逐檔結果，並寫入匯出的 `offlineSources` 與 `indexEvictedEvents`。L5：腳本訊息與狀態欄位改為 `evidenceIncomplete`／`done_evidence_incomplete`。
+- **未處理**：L1 `--offline-timeout` 為協作式上限，讀取卡在 I/O 時停止 provider 會一直等待（需為停止加上限並在逾時後卸離事件處理器）；L6 採集前檢查與解析之間的時間差（影響無害）。
 
 ---
 
@@ -237,4 +252,4 @@
 
 ---
 
-**文件更新**：2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）

@@ -253,7 +253,8 @@ public class CollectionTrustAssessorTests
     public void OfflineSources_AllCompleted_IsGreen()
     {
         const string manifest = """
-        { "complete": true, "offlineSources": [ { "provider": "EventLogProvider", "completed": true, "timedOut": false } ] }
+        { "complete": true, "offlineSources": [ { "provider": "EventLogProvider", "completed": true, "timedOut": false,
+            "files": [ { "path": "a.evtx", "records": 5, "recordsSkipped": 0, "error": null, "warning": null } ] } ] }
         """;
         Assert.Equal(CollectionTrustLevel.Green, Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Offline sources").Level);
     }
@@ -263,8 +264,8 @@ public class CollectionTrustAssessorTests
     {
         const string manifest = """
         { "complete": true, "offlineSources": [
-            { "provider": "EventLogProvider", "completed": false, "timedOut": true },
-            { "provider": "SrumProvider", "completed": true } ] }
+            { "provider": "EventLogProvider", "completed": false, "timedOut": true, "files": [] },
+            { "provider": "SrumProvider", "completed": true, "files": [ { "path": "SRUDB.dat", "records": 9 } ] } ] }
         """;
         var report = CollectionTrustAssessor.AssessManifestJson(manifest);
         var signal = Signal(report, "Offline sources");
@@ -318,5 +319,53 @@ public class CollectionTrustAssessorTests
     {
         var report = CollectionTrustAssessor.AssessManifestJson("""{ "complete": true }""");
         Assert.DoesNotContain(report.Signals, s => s.Name == "Index eviction");
+    }
+
+    // Tampered or truncated manifests must not read as "complete" (fail closed).
+    [Theory]
+    [InlineData("""{ "complete": true, "offlineSources": [] }""")]
+    [InlineData("""{ "complete": true, "offlineSources": [ "x" ] }""")]
+    [InlineData("""{ "complete": true, "offlineSources": [ { "provider": "P", "completed": true } ] }""")]
+    public void OfflineSources_MissingOrMalformedParts_AreNotGreen(string manifest)
+    {
+        Assert.NotEqual(CollectionTrustLevel.Green, Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Offline sources").Level);
+    }
+
+    [Theory]
+    [InlineData("""{ "error": 1 }""")]
+    [InlineData("""{ "error": { "x": 1 } }""")]
+    [InlineData("""{ "recordsSkipped": 3 }""")]
+    [InlineData("\"not an object\"")]
+    public void OfflineSources_WrongTypedFileProblems_AreRed(string file)
+    {
+        var manifest = "{ \"complete\": true, \"offlineSources\": [ { \"provider\": \"P\", \"completed\": true, \"files\": [ " + file + " ] } ] }";
+        Assert.Equal(CollectionTrustLevel.Red, Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Offline sources").Level);
+    }
+
+    [Fact]
+    public void HeadlessManifest_WithoutEvictionCount_IsUnknown()
+    {
+        const string manifest = """{ "complete": true, "preflight": { "executionContext": "agent_headless" } }""";
+        Assert.True(Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Index eviction").IsUnknown);
+    }
+
+    [Fact]
+    public void ManifestStrings_CannotForgeLinesInSignalDetail()
+    {
+        const string manifest = """
+        { "complete": true, "offlineSources": [ { "provider": "P", "completed": true, "files": [
+            { "path": "a.evtx", "records": 1, "error": "bad\n[GREEN] Integrity: verified\u001b[2J\u202e" } ] } ] }
+        """;
+        var detail = Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Offline sources").Detail;
+        Assert.DoesNotContain('\n', detail);
+        Assert.DoesNotContain('\u001b', detail);
+        Assert.DoesNotContain('\u202e', detail);
+    }
+
+    [Fact]
+    public void CollectionWarnings_AreAmber()
+    {
+        const string manifest = """{ "complete": true, "collectionWarnings": [ "SRUM: failed to parse SRUDB.dat — locked" ] }""";
+        Assert.Equal(CollectionTrustLevel.Amber, Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Collection warnings").Level);
     }
 }

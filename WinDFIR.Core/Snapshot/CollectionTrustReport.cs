@@ -80,6 +80,15 @@ public static class CollectionTrustAssessor
     /// <summary>Manifest key (written by the Agent): events evicted from the full in-memory index before export.</summary>
     public const string IndexEvictedEventsKey = "indexEvictedEvents";
 
+    /// <summary>Manifest key: live event log channels read, with record counts and whether older records were left out.</summary>
+    public const string EventLogChannelsKey = "eventLogChannels";
+
+    /// <summary>Manifest key: false when the live event log read was stopped before every channel was read.</summary>
+    public const string EventLogReadCompleteKey = "eventLogReadComplete";
+
+    /// <summary>Manifest key: provider warnings (locked/unparsable files, table caps) collected by the agent.</summary>
+    public const string CollectionWarningsKey = "collectionWarnings";
+
     /// <summary>
     /// Assesses the snapshot bundle located at <paramref name="folderPath"/> (the folder containing
     /// manifest.json/timeline.json, or a parent holding a <c>snapshot_*</c> child).
@@ -150,8 +159,14 @@ public static class CollectionTrustAssessor
             signals.Add(BuildModeProfileSignal(root, preflight));
             if (root.TryGetProperty(OfflineSourcesKey, out var offlineSources))
                 signals.Add(BuildOfflineSourcesSignal(offlineSources));
-            if (root.TryGetProperty(IndexEvictedEventsKey, out _))
+            if (root.TryGetProperty(EventLogChannelsKey, out var eventLogChannels))
+                signals.Add(BuildEventLogCoverageSignal(eventLogChannels, root));
+            // Agents of this version always record evictions, so a headless bundle without the key is suspect.
+            var headless = GetString(preflight, "executionContext") == "agent_headless";
+            if (root.TryGetProperty(IndexEvictedEventsKey, out _) || headless)
                 signals.Add(BuildIndexEvictionSignal(GetInt64(root, IndexEvictedEventsKey)));
+            if (root.TryGetProperty(CollectionWarningsKey, out var collectionWarnings))
+                signals.Add(BuildCollectionWarningsSignal(collectionWarnings));
 
             var overall = AggregateLevel(signals);
 
@@ -161,10 +176,10 @@ public static class CollectionTrustAssessor
                 ManifestPresent = true,
                 SnapshotDirectory = snapshotDirectory,
                 Signals = signals,
-                KnownLimitations = ReadKnownLimitations(root),
-                Hostname = GetString(GetObject(root, "host"), "hostname"),
-                ToolVersion = GetString(root, "toolVersion"),
-                CollectionTimeUtc = GetString(root, "collectionTime"),
+                KnownLimitations = ReadKnownLimitations(root).Select(l => TextSanitizer.ForDisplay(l, 1000)).ToArray(),
+                Hostname = Display(GetString(GetObject(root, "host"), "hostname")),
+                ToolVersion = Display(GetString(root, "toolVersion")),
+                CollectionTimeUtc = Display(GetString(root, "collectionTime")),
                 SourceEventCount = GetInt64(summary, "sourceEventCount"),
                 ExportedEventCount = GetInt64(summary, "exportedEventCount")
             };
@@ -241,54 +256,165 @@ public static class CollectionTrustAssessor
         return Unknown("Event truncation", "Cap state unknown (source event count not recorded); cannot confirm the full timeline was exported.");
     }
 
+    // The three builders below read fields an attacker can edit in a tampered bundle, so they fail CLOSED: a value
+    // counts as good only when it is present, of the expected type and explicitly good; anything else is Unknown/Red.
+
     /// <summary>Offline files (exported .evtx, SRUM, BITS, WMI) cut short leave the timeline missing their events.</summary>
     private static CollectionTrustSignal BuildOfflineSourcesSignal(JsonElement offlineSources)
     {
         const string name = "Offline sources";
-        if (offlineSources.ValueKind != JsonValueKind.Array)
-            return Unknown(name, "Offline source status is malformed; cannot confirm offline files were fully parsed.");
+        if (offlineSources.ValueKind != JsonValueKind.Array || offlineSources.GetArrayLength() == 0)
+            return Unknown(name, "Offline source status is missing or malformed; cannot confirm offline files were fully parsed.");
 
         var incomplete = new List<string>();
         var warned = new List<string>();
         var files = 0;
         foreach (var entry in offlineSources.EnumerateArray())
         {
-            JsonElement? item = entry.ValueKind == JsonValueKind.Object ? entry : null;
-            var provider = GetString(item, "provider") ?? "unknown provider";
-            if (GetBool(item, "completed") != true)
-                incomplete.Add(GetBool(item, "timedOut") == true ? $"{provider} (timed out)" : $"{provider} (failed)");
+            if (entry.ValueKind != JsonValueKind.Object)
+                return Unknown(name, "Offline source status contains a malformed entry; cannot confirm offline files were fully parsed.");
 
-            if (item is null || !item.Value.TryGetProperty("files", out var fileList) || fileList.ValueKind != JsonValueKind.Array)
+            var provider = GetString(entry, "provider") ?? "unknown provider";
+            if (GetBool(entry, "completed") != true)
+                incomplete.Add(GetBool(entry, "timedOut") == true ? $"{provider} (timed out)" : $"{provider} (not completed)");
+
+            if (!entry.TryGetProperty("files", out var fileList) || fileList.ValueKind != JsonValueKind.Array)
+            {
+                incomplete.Add($"{provider} (no per-file results)");
                 continue;
+            }
             foreach (var file in fileList.EnumerateArray())
             {
                 files++;
-                JsonElement? f = file.ValueKind == JsonValueKind.Object ? file : null;
-                var fileName = Path.GetFileName(GetString(f, "path") ?? "?");
-                if (!string.IsNullOrEmpty(GetString(f, "error")))
-                    incomplete.Add($"{fileName}: {GetString(f, "error")}");
-                else if (!string.IsNullOrEmpty(GetString(f, "warning")))
-                    warned.Add($"{fileName}: {GetString(f, "warning")}");
+                if (file.ValueKind != JsonValueKind.Object)
+                {
+                    incomplete.Add($"{provider} (malformed file entry)");
+                    continue;
+                }
+                var fileName = Path.GetFileName(GetString(file, "path") ?? "?");
+                var error = ReadProblem(file, "error");
+                var skipped = GetInt64(file, "recordsSkipped") ?? 0;
+                if (error is not null)
+                    incomplete.Add($"{fileName}: {error}");
+                else if (skipped > 0)
+                    incomplete.Add($"{fileName}: {skipped:N0} record(s) skipped");
+                else if (ReadProblem(file, "warning") is { } warning)
+                    warned.Add($"{fileName}: {warning}");
             }
         }
 
         if (incomplete.Count > 0)
             return Red(name, $"Offline evidence incomplete — {Truncate(string.Join("; ", incomplete))}. Events from those files are missing.");
+        if (files == 0)
+            return Unknown(name, "No per-file offline results recorded; cannot confirm offline files were fully parsed.");
         if (warned.Count > 0)
             return Amber(name, $"Offline files read to the end with omissions — {Truncate(string.Join("; ", warned))}.");
-        return Green(name, files > 0
-            ? $"All {files} offline file(s) were read to the end."
-            : "All offline source providers finished.");
+        return Green(name, $"All {files} offline file(s) were read to the end.");
+    }
+
+    /// <summary>
+    /// Error/warning text of a result entry: null when absent or JSON null, the text when a non-empty string, and a
+    /// placeholder for any other type (a tampered value must not be read as "no problem").
+    /// </summary>
+    private static string? ReadProblem(JsonElement entry, string property)
+    {
+        if (!entry.TryGetProperty(property, out var value) || value.ValueKind == JsonValueKind.Null)
+            return null;
+        if (value.ValueKind == JsonValueKind.String)
+            return string.IsNullOrEmpty(value.GetString()) ? null : value.GetString();
+        return $"malformed {property} value";
+    }
+
+    /// <summary>Live channels: newest records up to a cap; capped/unreadable channels and stopped reads are flagged.</summary>
+    private static CollectionTrustSignal BuildEventLogCoverageSignal(JsonElement channels, JsonElement root)
+    {
+        const string name = "Event log coverage";
+        if (GetBool(root, EventLogReadCompleteKey) == false && channels.ValueKind == JsonValueKind.Array && channels.GetArrayLength() == 0)
+            return Red(name, "Live event log reading was stopped before any channel was read.");
+        if (channels.ValueKind != JsonValueKind.Array || channels.GetArrayLength() == 0)
+            return Unknown(name, "Event log channel coverage is missing or malformed; cannot confirm which records were read.");
+
+        var truncated = new List<string>();
+        var stopped = new List<string>();
+        var coreProblems = new List<string>();
+        var otherProblems = new List<string>();
+        var notInstalled = new List<string>();
+        foreach (var entry in channels.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object)
+                return Unknown(name, "Event log channel coverage contains a malformed entry; cannot confirm which records were read.");
+
+            var channel = GetString(entry, "channel") ?? "?";
+            var core = GetBool(entry, "core") == true || channel is "Security" or "System" or "Application";
+            var error = ReadProblem(entry, "error");
+            var skipped = GetInt64(entry, "recordsSkipped") ?? 0;
+
+            if (GetBool(entry, "notFound") == true && !core)
+            {
+                notInstalled.Add(channel);
+                continue;
+            }
+            if (error is not null)
+            {
+                (core ? coreProblems : otherProblems).Add($"{channel} ({error})");
+                continue;
+            }
+            if (GetBool(entry, "completed") != true)
+            {
+                stopped.Add($"{channel} ({GetInt64(entry, "recordsRead"):N0} read)");
+                continue;
+            }
+            if (skipped > 0)
+                coreProblems.Add($"{channel} ({skipped:N0} record(s) could not be decoded)");
+            if (GetBool(entry, "truncated") != false)
+            {
+                var read = GetInt64(entry, "recordsRead");
+                var inLog = GetInt64(entry, "recordsInLog");
+                truncated.Add(inLog.HasValue ? $"{channel} ({read:N0} of {inLog:N0})" : $"{channel} ({read:N0}, more not read)");
+            }
+        }
+
+        var readComplete = GetBool(root, EventLogReadCompleteKey);
+        var installedNote = notInstalled.Count > 0 ? $" Not installed: {Truncate(string.Join(", ", notInstalled))}." : "";
+        if (stopped.Count > 0 || readComplete == false)
+            return Red(name, "Live event log reading was stopped before it finished" +
+                (stopped.Count > 0 ? $" (cut off: {Truncate(string.Join(", ", stopped))})" : "") +
+                "; the newest events of the cut-off channel and any channel not yet reached are missing." + installedNote);
+        if (readComplete != true)
+            return Unknown(name, "Whether the live event log read finished is not recorded; channels may be missing." + installedNote);
+        if (coreProblems.Count > 0)
+            return Red(name, $"Core event log evidence is missing: {Truncate(string.Join(", ", coreProblems))}." + installedNote);
+        if (otherProblems.Count > 0 || truncated.Count > 0)
+            return Amber(name,
+                (otherProblems.Count > 0 ? $"Could not read {Truncate(string.Join(", ", otherProblems))}. " : "") +
+                (truncated.Count > 0 ? $"Only the newest records were read from {Truncate(string.Join(", ", truncated))}; older events were not collected." : "") +
+                installedNote);
+        return Green(name, $"All live event log channels were read completely.{installedNote}");
     }
 
     private static CollectionTrustSignal BuildIndexEvictionSignal(long? evicted)
     {
         const string name = "Index eviction";
         if (!evicted.HasValue)
-            return Unknown(name, "Index eviction count is malformed; cannot confirm no events were evicted before export.");
+            return Unknown(name, "Index eviction count is missing or malformed; cannot confirm no events were evicted before export.");
         if (evicted.Value <= 0)
             return Green(name, "The in-memory index never filled; no events were evicted before export.");
         return Red(name, $"{evicted.Value:N0} oldest event(s) were evicted from the full index and are NOT in the snapshot (Index.MaxEvents).");
+    }
+
+    /// <summary>Provider warnings (locked or unparsable files, table caps) recorded by the agent.</summary>
+    private static CollectionTrustSignal BuildCollectionWarningsSignal(JsonElement warnings)
+    {
+        const string name = "Collection warnings";
+        if (warnings.ValueKind != JsonValueKind.Array)
+            return Unknown(name, "Collection warnings are malformed; some artifacts may not have been read.");
+        var messages = warnings.EnumerateArray()
+            .Select(w => w.ValueKind == JsonValueKind.String ? w.GetString() : "malformed warning")
+            .Where(w => !string.IsNullOrWhiteSpace(w))
+            .ToList();
+        if (messages.Count == 0)
+            return Green(name, "No collection warnings were recorded.");
+        return Amber(name, $"{messages.Count:N0} collection warning(s): {Truncate(string.Join("; ", messages))}");
     }
 
     private static CollectionTrustSignal BuildEtwDropSignal(JsonElement? summary)
@@ -433,17 +559,21 @@ public static class CollectionTrustAssessor
         };
     }
 
+    // Details may embed manifest values (paths, channel names, errors) from a possibly tampered bundle; sanitizing
+    // here keeps them from forging extra lines in the trust window or the copied report.
     private static CollectionTrustSignal Green(string name, string detail) =>
-        new() { Name = name, Level = CollectionTrustLevel.Green, Detail = detail };
+        new() { Name = name, Level = CollectionTrustLevel.Green, Detail = TextSanitizer.ForDisplay(detail) };
 
     private static CollectionTrustSignal Amber(string name, string detail) =>
-        new() { Name = name, Level = CollectionTrustLevel.Amber, Detail = detail };
+        new() { Name = name, Level = CollectionTrustLevel.Amber, Detail = TextSanitizer.ForDisplay(detail) };
 
     private static CollectionTrustSignal Red(string name, string detail) =>
-        new() { Name = name, Level = CollectionTrustLevel.Red, Detail = detail };
+        new() { Name = name, Level = CollectionTrustLevel.Red, Detail = TextSanitizer.ForDisplay(detail) };
 
     private static CollectionTrustSignal Unknown(string name, string detail) =>
-        new() { Name = name, Level = CollectionTrustLevel.Amber, IsUnknown = true, Detail = detail };
+        new() { Name = name, Level = CollectionTrustLevel.Amber, IsUnknown = true, Detail = TextSanitizer.ForDisplay(detail) };
+
+    private static string? Display(string? value) => value is null ? null : TextSanitizer.ForDisplay(value, 256);
 
     private static string Truncate(string value, int max = 240) =>
         value.Length <= max ? value : value[..max] + "…";

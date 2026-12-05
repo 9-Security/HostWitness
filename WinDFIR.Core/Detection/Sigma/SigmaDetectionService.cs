@@ -67,16 +67,7 @@ public static class SigmaDetectionService
     /// Replaces control characters (newlines, tabs, ANSI escapes) in rule-derived text with spaces, so a hostile
     /// rule cannot forge console or tab-separated output lines.
     /// </summary>
-    public static string Sanitize(string? text)
-    {
-        if (string.IsNullOrEmpty(text))
-            return string.Empty;
-        return string.Create(text.Length, text, static (span, source) =>
-        {
-            for (var i = 0; i < source.Length; i++)
-                span[i] = char.IsControl(source[i]) ? ' ' : source[i];
-        });
-    }
+    public static string Sanitize(string? text) => WinDFIR.Core.TextSanitizer.ForDisplay(text);
 
     /// <summary>Plain-text summary for a dialog or the console.</summary>
     public static string FormatSummary(SigmaRuleSet ruleSet, SigmaScanResult result, int topRules = 10, int maxIssues = 10)

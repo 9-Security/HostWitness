@@ -20,6 +20,23 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
     public string Name => "EventLogProvider";
 
     private const int MaxEventsPerLog = 20000;
+
+    /// <summary>Per-channel cap for live reads (the newest records are kept). Settable for tests.</summary>
+    internal int LiveMaxEventsPerLog { get; set; } = MaxEventsPerLog;
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<LiveChannelRead> _liveChannelReads = new();
+
+    /// <summary>One entry per live channel that was read in the last run (live mode only).</summary>
+    public IReadOnlyList<LiveChannelRead> LiveChannelReads => _liveChannelReads.ToArray();
+
+    /// <summary>
+    /// Live mode reads a bounded snapshot of each channel and then ends (it does not subscribe to new events), so a
+    /// headless host can wait for it. Completed task in offline mode or before start.
+    /// </summary>
+    public Task LiveReadCompletion => _evtxFilePaths.Count == 0 && _processingTask != null ? _processingTask : Task.CompletedTask;
+
+    /// <summary>True once a live read went through every channel without being stopped.</summary>
+    public bool LiveReadFinished { get; private set; }
     private const int MaxPropertyFields = 20;
 
     private const string LogPowerShellOperational = "Microsoft-Windows-PowerShell/Operational";
@@ -111,6 +128,8 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
             return Task.CompletedTask;
 
         _offlineResults.Clear();
+        _liveChannelReads.Clear();
+        LiveReadFinished = false;
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _processingTask = Task.Run(() => ProcessEventLogs(_cancellationTokenSource.Token), _cancellationTokenSource.Token);
 
@@ -169,7 +188,9 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
             if (cancellationToken.IsCancellationRequested)
                 return;
 
-            await ProcessEventLogIfAvailable(logName, cancellationToken);
+            // A core channel that does not exist is recorded: it is never expected to be missing.
+            if (!await ProcessEventLogIfAvailable(logName, cancellationToken) && !HasChannelEntry(logName))
+                RecordChannelNotFound(logName, core: true);
         }
 
         foreach (var channelGroup in IrHighValueLogChannels)
@@ -177,12 +198,23 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
             if (cancellationToken.IsCancellationRequested)
                 return;
 
+            var read = false;
             foreach (var logName in channelGroup)
             {
                 if (await ProcessEventLogIfAvailable(logName, cancellationToken))
+                {
+                    read = true;
                     break;
+                }
             }
+
+            // Optional channel (e.g. Sysmon) with no installed name: recorded so its absence is visible,
+            // since unregistering a channel is also an anti-forensics move.
+            if (!read && !channelGroup.Any(HasChannelEntry))
+                RecordChannelNotFound(channelGroup[0], core: false);
         }
+
+        LiveReadFinished = !cancellationToken.IsCancellationRequested;
     }
 
     /// <summary>
@@ -201,30 +233,136 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
             }
             else
             {
-                reader = new EventLogReader(logName, PathType.LogName);
+                return await ProcessLiveChannel(logName, cancellationToken);
             }
 
             return await ProcessReader(reader, logName, null, cancellationToken);
         }
         catch (UnauthorizedAccessException)
         {
-            // Event log access may require admin privileges
+            // Event log access may require admin privileges (Security always does).
+            RecordChannelFailure(logName, "Access denied (run elevated).");
         }
         catch (EventLogNotFoundException)
         {
-            // Channel not installed or name differs by OS / locale
+            // Channel not installed or name differs by OS / locale: expected for fallback names, not recorded.
         }
-        catch (EventLogReadingException)
+        catch (EventLogReadingException ex)
         {
-            // Corrupt or unreadable log
+            RecordChannelFailure(logName, "Unreadable: " + ex.Message);
         }
-        catch
+        catch (Exception ex)
         {
             // Other errors (invalid name, provider not registered, etc.)
+            RecordChannelFailure(logName, ex.Message);
         }
 
         return false;
     }
+
+    private void RecordChannelFailure(string logName, string error) =>
+        _liveChannelReads.Enqueue(new LiveChannelRead(logName, 0, null, Truncated: false, Completed: true, Error: error,
+            Core: IsCoreChannel(logName)));
+
+    /// <summary>
+    /// Reads the newest <see cref="LiveMaxEventsPerLog"/> records of a live channel, oldest of those first. Reading
+    /// from the start would return the channel's OLDEST records, missing recent activity on a busy host; reading
+    /// backwards would break process-key linking, which needs a process's create event before its later events.
+    /// So the newest record ID is looked up first and the channel is read forward from the window's start.
+    /// </summary>
+    private async Task<bool> ProcessLiveChannel(string logName, CancellationToken cancellationToken)
+    {
+        var cap = LiveMaxEventsPerLog;
+        var stats = new ReadStats();
+        string? window = null;
+        string? error = null;
+        try
+        {
+            window = BuildNewestWindowQuery(ReadNewestRecordId(logName), cap);
+            var query = window is null
+                ? new EventLogQuery(logName, PathType.LogName)
+                : new EventLogQuery(logName, PathType.LogName, window);
+            await ProcessReader(new EventLogReader(query), logName, null, cancellationToken, stats);
+        }
+        catch (EventLogNotFoundException) when (stats.Processed == 0)
+        {
+            return false; // not installed; the caller decides whether that is worth recording
+        }
+        catch (UnauthorizedAccessException)
+        {
+            error = "Access denied (run elevated).";
+        }
+        catch (EventLogReadingException ex)
+        {
+            error = "Unreadable: " + ex.Message;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        // Keep the real count when a read fails part-way: those events were already emitted.
+        var inLog = TryGetRecordCount(logName);
+        var stopped = cancellationToken.IsCancellationRequested;
+        var seen = stats.Processed + stats.Skipped;
+        var truncated = stopped || error is not null || (inLog.HasValue ? inLog.Value > seen : window is not null);
+        _liveChannelReads.Enqueue(new LiveChannelRead(logName, stats.Processed, inLog, truncated,
+            Completed: !stopped, Error: error, RecordsSkipped: stats.Skipped, Core: IsCoreChannel(logName)));
+        return error is null;
+    }
+
+    private static bool IsCoreChannel(string logName) =>
+        logName is "Security" or "System" or "Application";
+
+    private bool HasChannelEntry(string logName) =>
+        _liveChannelReads.Any(r => string.Equals(r.Channel, logName, StringComparison.OrdinalIgnoreCase));
+
+    private void RecordChannelNotFound(string logName, bool core) =>
+        _liveChannelReads.Enqueue(new LiveChannelRead(logName, 0, null, Truncated: false, Completed: true,
+            Error: core ? "Channel not found." : null, Core: core, NotFound: true));
+
+    /// <summary>
+    /// XPath selecting records newer than <c>newest - cap</c>, or null when the whole channel fits. Record IDs grow
+    /// by one per record within a channel, so this keeps at most the newest <paramref name="cap"/> records.
+    /// </summary>
+    internal static string? BuildNewestWindowQuery(long? newestRecordId, int cap) =>
+        newestRecordId is long id && cap > 0 && id > cap
+            ? string.Create(CultureInfo.InvariantCulture, $"*[System[EventRecordID>{id - cap}]]")
+            : null;
+
+    private static long? ReadNewestRecordId(string logName)
+    {
+        using var reader = new EventLogReader(new EventLogQuery(logName, PathType.LogName) { ReverseDirection = true });
+        using var newest = reader.ReadEvent();
+        return newest?.RecordId;
+    }
+
+    private static long? TryGetRecordCount(string logName)
+    {
+        try
+        {
+            return EventLogSession.GlobalSession.GetLogInformation(logName, PathType.LogName).RecordCount;
+        }
+        catch (Exception)
+        {
+            return null; // count unavailable; truncation is then inferred from hitting the cap
+        }
+    }
+
+    /// <summary>Manifest entry describing the live channels read (key <c>eventLogChannels</c>).</summary>
+    public static List<Dictionary<string, object?>> BuildChannelManifest(IEnumerable<LiveChannelRead> reads) =>
+        reads.Select(r => new Dictionary<string, object?>
+        {
+            ["channel"] = r.Channel,
+            ["recordsRead"] = r.RecordsRead,
+            ["recordsInLog"] = r.RecordsInLog,
+            ["truncated"] = r.Truncated,
+            ["completed"] = r.Completed,
+            ["error"] = r.Error,
+            ["recordsSkipped"] = r.RecordsSkipped,
+            ["core"] = r.Core,
+            ["notFound"] = r.NotFound
+        }).ToList();
 
     /// <summary>
     /// Parses one offline <c>.evtx</c> file via <see cref="PathType.FilePath"/>. The per-record channel name
@@ -254,7 +392,8 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
             }
 
             _offlineResults.Parsed(filePath, stats.Processed,
-                stats.Skipped > 0 ? $"{stats.Skipped:N0} record(s) could not be decoded and were skipped." : null);
+                stats.Skipped > 0 ? $"{stats.Skipped:N0} record(s) could not be decoded and were skipped." : null,
+                stats.Skipped);
             return true;
         }
         catch (UnauthorizedAccessException ex)
@@ -287,7 +426,7 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
         CancellationToken cancellationToken, ReadStats? stats = null)
     {
         // Live channels are capped per log; offline files (offlineSource set) are read to the end.
-        var cap = offlineSource is null ? MaxEventsPerLog : int.MaxValue;
+        var cap = offlineSource is null ? LiveMaxEventsPerLog : int.MaxValue;
         using (reader)
         {
             EventRecord? record;
@@ -867,4 +1006,21 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
         }
     }
 
+}
+
+/// <summary>How much of one live event log channel was read.</summary>
+/// <param name="Channel">Channel name.</param>
+/// <param name="RecordsRead">Records emitted (the newest ones, up to the per-channel cap).</param>
+/// <param name="RecordsInLog">Records the channel held at read time; null when the count was unavailable.</param>
+/// <param name="Truncated">True when records exist that were not read (older than the cap, or cut off by a stop).</param>
+/// <param name="Completed">False when reading was stopped before the end of the channel's window.</param>
+/// <param name="Error">Why the channel could not be read completely (access denied, unreadable, core channel missing); null when it was read.</param>
+/// <param name="RecordsSkipped">Records in the window that could not be decoded (not in the snapshot).</param>
+/// <param name="Core">Security, System or Application, which every Windows host has.</param>
+/// <param name="NotFound">The channel (or, for optional channels, every alternative name) is not installed.</param>
+public sealed record LiveChannelRead(string Channel, long RecordsRead, long? RecordsInLog, bool Truncated,
+    bool Completed = true, string? Error = null, long RecordsSkipped = 0, bool Core = false, bool NotFound = false)
+{
+    /// <summary>False when events of this channel that should be in the snapshot are missing (cap aside).</summary>
+    public bool IsComplete => Completed && RecordsSkipped == 0 && (Error is null || NotFound && !Core);
 }

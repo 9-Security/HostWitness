@@ -36,14 +36,16 @@ namespace WinDFIR.Agent;
 /// <c>offlineSources</c> in the manifest and reported by the collection trust check.
 ///
 /// Exit codes: 0 = success, 1 = export/general failure, 2 = provider stop failure, 3 = repository publish failure,
-/// 4 = --sigma-check found rules that cannot be loaded, 5 = snapshot exported (and published, if requested) but offline
-/// evidence is incomplete (a --evtx/--srum/--bits/--wmi file failed, was not reached, or hit --offline-timeout).
+/// 4 = --sigma-check found rules that cannot be loaded, 5 = snapshot exported (and published, if requested) but bounded
+/// evidence is incomplete: a --evtx/--srum/--bits/--wmi file failed, was not reached, or hit --offline-timeout, or the
+/// live event log read was stopped by --offline-timeout before every channel was read.
 /// </summary>
 internal static class Program
 {
     private const int DefaultCollectSeconds = 30;
     private const int DefaultOfflineTimeoutSeconds = 1800;
-    private const int ExitOfflineIncomplete = 5;
+    private const int ExitEvidenceIncomplete = 5;
+    private const int MaxOfflineTimeoutSeconds = 4_000_000; // timer limit is about 49.7 days
 
     public static async Task<int> Main(string[] args)
     {
@@ -87,7 +89,7 @@ internal static class Program
         {
             Console.Error.WriteLine("Offline source check failed; collection not started:");
             foreach (var problem in offlineProblems)
-                Console.Error.WriteLine("  - " + problem);
+                Console.Error.WriteLine("  - " + S(problem));
             return 1;
         }
 
@@ -111,20 +113,23 @@ internal static class Program
         }
         catch (ProviderStartException ex)
         {
-            Console.Error.WriteLine($"Provider start failed: {ex.StartException.Message}");
+            Console.Error.WriteLine($"Provider start failed: {S(ex.StartException.Message)}");
             foreach (var stopEx in ex.StopExceptions)
-                Console.Error.WriteLine($"Provider rollback stop failed: {stopEx.Message}");
+                Console.Error.WriteLine($"Provider rollback stop failed: {S(stopEx.Message)}");
             return 1;
         }
 
         Console.WriteLine($"Collecting for {collectSeconds} seconds...");
         // Offline files have a definite end: parse them fully instead of cutting them off at the collection timer.
-        var offlineWait = ProviderLifecycleHelper.WaitForOfflineSourcesAsync(
-            providers, options.OfflineTimeoutSeconds > 0 ? TimeSpan.FromSeconds(options.OfflineTimeoutSeconds) : null);
+        // The live event log read is a bounded snapshot too (newest records per channel), so it is waited for as well.
+        var boundedTimeout = options.OfflineTimeoutSeconds > 0 ? TimeSpan.FromSeconds(options.OfflineTimeoutSeconds) : (TimeSpan?)null;
+        var offlineWait = ProviderLifecycleHelper.WaitForOfflineSourcesAsync(providers, boundedTimeout);
+        var liveEventLogWait = WaitForLiveEventLogAsync(providers, boundedTimeout);
         await Task.Delay(TimeSpan.FromSeconds(collectSeconds), cts.Token);
-        if (!offlineWait.IsCompleted)
-            Console.WriteLine("Waiting for offline sources to finish parsing...");
+        if (!offlineWait.IsCompleted || !liveEventLogWait.IsCompleted)
+            Console.WriteLine("Waiting for event log / offline sources to finish reading...");
         var offlineSources = await offlineWait;
+        await liveEventLogWait;
 
         Console.WriteLine("Stopping providers...");
         cts.Cancel();
@@ -132,7 +137,7 @@ internal static class Program
         if (stopExceptions.Count > 0)
         {
             foreach (var ex in stopExceptions)
-                Console.Error.WriteLine($"Provider stop failed: {ex.Message}");
+                Console.Error.WriteLine($"Provider stop failed: {S(ex.Message)}");
             Console.Error.WriteLine("Export skipped because one or more providers failed to stop cleanly.");
             return 2;
         }
@@ -140,6 +145,7 @@ internal static class Program
         // A file cut off by the timeout records how far it got only when its provider stops, so report after stop.
         offlineSources = ProviderLifecycleHelper.RefreshFileResults(offlineSources, providers);
         ReportOfflineSources(offlineSources, options.OfflineTimeoutSeconds);
+        ReportLiveEventLog(providers);
 
         // Provider warnings (locked/missing files, table caps) and index evictions are otherwise invisible headless.
         var collectionWarnings = CollectionWarnings.SnapshotAndClear().Distinct().ToList();
@@ -165,7 +171,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Cross-source analysis skipped: {ex.Message}");
+            Console.Error.WriteLine($"Cross-source analysis skipped: {S(ex.Message)}");
         }
 
         Dictionary<string, object?>? sigmaManifest = null;
@@ -181,10 +187,11 @@ internal static class Program
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"Sigma scan skipped: {ex.Message}");
+                Console.Error.WriteLine($"Sigma scan skipped: {S(ex.Message)}");
             }
         }
 
+        long sourceEventCount = index.EventCount;
         Console.WriteLine($"Exporting snapshot to {outputDir} (events: {index.EventCount})...");
         string bundlePath;
         try
@@ -199,10 +206,16 @@ internal static class Program
             if (sigmaManifest is not null)
                 manifestExtras[SigmaDetectionService.ManifestKey] = sigmaManifest;
             if (offlineSources.Count > 0)
-                manifestExtras[CollectionTrustAssessor.OfflineSourcesKey] = BuildOfflineSourcesManifest(offlineSources);
+                manifestExtras[CollectionTrustAssessor.OfflineSourcesKey] = OfflineSourceManifest.Build(offlineSources);
             manifestExtras[CollectionTrustAssessor.IndexEvictedEventsKey] = evictedEvents;
+            var liveEventLog = providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
+            if (liveEventLog is not null)
+            {
+                manifestExtras[CollectionTrustAssessor.EventLogChannelsKey] = EventLogProvider.BuildChannelManifest(liveEventLog.LiveChannelReads);
+                manifestExtras[CollectionTrustAssessor.EventLogReadCompleteKey] = liveEventLog.LiveReadFinished;
+            }
             if (collectionWarnings.Count > 0)
-                manifestExtras["collectionWarnings"] = collectionWarnings;
+                manifestExtras[CollectionTrustAssessor.CollectionWarningsKey] = collectionWarnings;
 
             var exportOptions = new SnapshotExportOptions
             {
@@ -213,7 +226,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Export failed: {ex.Message}");
+            Console.Error.WriteLine($"Export failed: {S(ex.Message)}");
             return 1;
         }
 
@@ -245,13 +258,13 @@ internal static class Program
                     default:
                         Console.Error.WriteLine("Publish failed:");
                         foreach (var issue in result.Issues)
-                            Console.Error.WriteLine($"  - {issue}");
+                            Console.Error.WriteLine($"  - {S(issue)}");
                         return 3;
                 }
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"Publish failed: {ex.Message}");
+                Console.Error.WriteLine($"Publish failed: {S(ex.Message)}");
                 return 3;
             }
             finally
@@ -260,10 +273,17 @@ internal static class Program
             }
         }
 
-        if (offlineSources.Any(s => !s.AllFilesParsed))
+        // Warnings raised during export (raw artifact copies, VSS) come after the manifest was written.
+        foreach (var warning in CollectionWarnings.SnapshotAndClear())
+            Console.Error.WriteLine("WARNING: " + warning);
+
+        var incomplete = IncompleteEvidenceReasons(offlineSources, providers, evictedEvents, sourceEventCount);
+        if (incomplete.Count > 0)
         {
-            Console.Error.WriteLine($"Offline evidence is INCOMPLETE (see warnings above and offlineSources in manifest.json); exit code {ExitOfflineIncomplete}.");
-            return ExitOfflineIncomplete;
+            Console.Error.WriteLine($"Evidence is INCOMPLETE (exit code {ExitEvidenceIncomplete}); the snapshot was still exported:");
+            foreach (var reason in incomplete)
+                Console.Error.WriteLine("  - " + reason);
+            return ExitEvidenceIncomplete;
         }
 
         return 0;
@@ -273,7 +293,7 @@ internal static class Program
             // Keep the documented exit-code contract authoritative: any unexpected failure (bad path,
             // settings load, provider construction, etc.) maps to 1 with a one-line stderr message
             // rather than an undocumented runtime exit code plus a raw stack trace.
-            Console.Error.WriteLine($"Agent failed: {ex.Message}");
+            Console.Error.WriteLine($"Agent failed: {S(ex.Message)}");
             return 1;
         }
     }
@@ -296,6 +316,74 @@ internal static class Program
         public int OfflineTimeoutSeconds { get; set; } = DefaultOfflineTimeoutSeconds;
     }
 
+    /// <summary>Waits (bounded) for the live event log provider's one-shot read; never throws.</summary>
+    private static async Task WaitForLiveEventLogAsync(IEnumerable<IProvider> providers, TimeSpan? timeout)
+    {
+        var live = providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
+        if (live is null)
+            return;
+        try
+        {
+            await (timeout is { } t ? live.LiveReadCompletion.WaitAsync(t) : live.LiveReadCompletion);
+        }
+        catch (Exception)
+        {
+            // Timeout or read failure: reported after stop from LiveReadFinished / LiveChannelReads.
+        }
+    }
+
+    /// <summary>
+    /// Why the exported snapshot is missing evidence it should hold (exit code 5): offline files failed, skipped
+    /// records or were not reached; the live event log read stopped, a core channel could not be read or records
+    /// could not be decoded; the index evicted events; or the export hit its event cap.
+    /// </summary>
+    private static List<string> IncompleteEvidenceReasons(IReadOnlyList<OfflineSourceStatus> offlineSources,
+        IEnumerable<IProvider> providers, long evictedEvents, long sourceEventCount)
+    {
+        var reasons = new List<string>();
+        foreach (var status in offlineSources.Where(s => !s.AllFilesParsed))
+            reasons.Add($"offline source {status.Provider}: {status.Files.Count(f => !f.IsComplete)} file(s) incomplete (offlineSources in manifest.json).");
+
+        var live = providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
+        if (live is not null)
+        {
+            if (!live.LiveReadFinished)
+                reasons.Add("live event log read was stopped before every channel was read.");
+            foreach (var read in live.LiveChannelReads.Where(r => !r.IsComplete && (r.Core || r.Error is null)))
+                reasons.Add($"event log channel {S(read.Channel)}: {S(read.Error ?? (read.Completed ? $"{read.RecordsSkipped:N0} record(s) not decoded" : "read stopped")).TrimEnd('.')}.");
+        }
+
+        if (evictedEvents > 0)
+            reasons.Add($"{evictedEvents:N0} event(s) evicted from the full index (raise Index.MaxEvents).");
+        if (sourceEventCount > SnapshotExporter.ExportMaxEvents)
+            reasons.Add($"{sourceEventCount - SnapshotExporter.ExportMaxEvents:N0} event(s) over the export cap of {SnapshotExporter.ExportMaxEvents:N0} were not exported.");
+        return reasons;
+    }
+
+    /// <summary>Untrusted text (host file names, exception messages, channel names) made safe for the console.</summary>
+    private static string S(string? text) => TextSanitizer.ForDisplay(text, 1000);
+
+    private static void ReportLiveEventLog(IEnumerable<IProvider> providers)
+    {
+        var live = providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
+        if (live is null)
+            return;
+        var reads = live.LiveChannelReads;
+        if (!live.LiveReadFinished)
+            Console.Error.WriteLine("WARNING: live event log reading was stopped before every channel was read " +
+                "(raise --offline-timeout, which also bounds this read); recent events may be missing.");
+        foreach (var read in reads.Where(r => r.Error is not null))
+            Console.Error.WriteLine($"WARNING: event log channel {S(read.Channel)} could not be read: {S(read.Error)}");
+        foreach (var read in reads.Where(r => !r.Completed))
+            Console.Error.WriteLine($"  INCOMPLETE channel {S(read.Channel)}: stopped after {read.RecordsRead:N0} record(s).");
+        foreach (var read in reads.Where(r => r.RecordsSkipped > 0))
+            Console.Error.WriteLine($"  INCOMPLETE channel {S(read.Channel)}: {read.RecordsSkipped:N0} record(s) could not be decoded.");
+        foreach (var read in reads.Where(r => r.NotFound && !r.Core))
+            Console.WriteLine($"Event log {S(read.Channel)}: not installed.");
+        foreach (var read in reads.Where(r => r.Completed && r.Truncated && r.Error is null))
+            Console.WriteLine($"Event log {S(read.Channel)}: newest {read.RecordsRead:N0} of {read.RecordsInLog?.ToString("N0") ?? "more"} records read (per-channel cap).");
+    }
+
     private static void ReportOfflineSources(IReadOnlyList<OfflineSourceStatus> statuses, int timeoutSeconds)
     {
         foreach (var status in statuses)
@@ -306,37 +394,21 @@ internal static class Program
             else if (status.TimedOut)
                 Console.Error.WriteLine($"WARNING: offline source {status.Provider} is INCOMPLETE: parsing did not finish within --offline-timeout={timeoutSeconds}.");
             else if (!status.Completed)
-                Console.Error.WriteLine($"WARNING: offline source {status.Provider} is INCOMPLETE: {status.Error}");
+                Console.Error.WriteLine($"WARNING: offline source {status.Provider} is INCOMPLETE: {S(status.Error)}");
 
             foreach (var file in status.Files)
             {
                 if (!file.Succeeded)
-                    Console.Error.WriteLine($"  INCOMPLETE {file.Path}: {file.Error} ({file.Records:N0} event(s) read)");
+                    Console.Error.WriteLine($"  INCOMPLETE {S(file.Path)}: {S(file.Error)} ({file.Records:N0} event(s) read)");
+                else if (file.RecordsSkipped > 0)
+                    Console.Error.WriteLine($"  INCOMPLETE {S(file.Path)}: {S(file.Warning)}");
                 else if (file.Warning is not null)
-                    Console.Error.WriteLine($"  WARNING {file.Path}: {file.Warning}");
+                    Console.Error.WriteLine($"  WARNING {S(file.Path)}: {S(file.Warning)}");
                 else if (!status.AllFilesParsed)
-                    Console.WriteLine($"  ok {file.Path} ({file.Records:N0} event(s))");
+                    Console.WriteLine($"  ok {S(file.Path)} ({file.Records:N0} event(s))");
             }
         }
     }
-
-    private static List<Dictionary<string, object?>> BuildOfflineSourcesManifest(IReadOnlyList<OfflineSourceStatus> statuses) =>
-        statuses.Select(s => new Dictionary<string, object?>
-        {
-            ["provider"] = s.Provider,
-            ["sources"] = s.Sources,
-            ["completed"] = s.Completed,
-            ["timedOut"] = s.TimedOut,
-            ["error"] = s.Error,
-            ["elapsedSeconds"] = s.ElapsedSeconds,
-            ["files"] = s.Files.Select(f => new Dictionary<string, object?>
-            {
-                ["path"] = f.Path,
-                ["records"] = f.Records,
-                ["error"] = f.Error,
-                ["warning"] = f.Warning
-            }).ToList()
-        }).ToList();
 
     private static string[] SplitList(string arg, string prefix) =>
         arg.Substring(prefix.Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -395,8 +467,8 @@ internal static class Program
             }
             if (arg.StartsWith("--offline-timeout=", StringComparison.OrdinalIgnoreCase))
             {
-                if (!int.TryParse(arg.Substring("--offline-timeout=".Length), out var timeout) || timeout < 0)
-                    throw new ArgumentException($"Invalid {arg}: expected a whole number of seconds (0 = no limit).");
+                if (!int.TryParse(arg.Substring("--offline-timeout=".Length), out var timeout) || timeout < 0 || timeout > MaxOfflineTimeoutSeconds)
+                    throw new ArgumentException($"Invalid {arg}: expected 0 (no limit) to {MaxOfflineTimeoutSeconds} seconds.");
                 options.OfflineTimeoutSeconds = timeout;
                 continue;
             }

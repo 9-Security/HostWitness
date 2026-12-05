@@ -2892,8 +2892,8 @@ public partial class MainWindow : Window
             Mouse.OverrideCursor = null;
 
             MessageBox.Show(
-                $"Parsed {files.Length} offline event log file(s); added {added} event(s) to the current session.\n\nView them in the Event Log and Timeline tabs (tagged Mode=Offline).",
-                "Load Event Log (.evtx)", MessageBoxButton.OK, MessageBoxImage.Information);
+                $"Parsed {files.Length} offline event log file(s); added {added} event(s) to the current session.\n\nView them in the Event Log and Timeline tabs (tagged Mode=Offline)." + OfflineLoadNote(provider, out var loadIcon),
+                "Load Event Log (.evtx)", MessageBoxButton.OK, loadIcon);
         }
         catch (Exception ex)
         {
@@ -2953,8 +2953,8 @@ public partial class MainWindow : Window
             Mouse.OverrideCursor = null;
 
             MessageBox.Show(
-                $"Parsed SRUM database; added {added} event(s) to the current session (per-app network/resource usage, tagged Mode=Offline).\n\nSRUM is high-volume — if the index cap is reached, see the status-bar truncation warning.",
-                "Load SRUM", MessageBoxButton.OK, MessageBoxImage.Information);
+                $"Parsed SRUM database; added {added} event(s) to the current session (per-app network/resource usage, tagged Mode=Offline).\n\nSRUM is high-volume — if the index cap is reached, see the status-bar truncation warning." + OfflineLoadNote(provider, out var loadIcon),
+                "Load SRUM", MessageBoxButton.OK, loadIcon);
         }
         catch (Exception ex)
         {
@@ -3014,8 +3014,8 @@ public partial class MainWindow : Window
             Mouse.OverrideCursor = null;
 
             MessageBox.Show(
-                $"Parsed BITS database; added {added} record(s) to the current session (download URLs/paths recovered, tagged Mode=Offline).",
-                "Load BITS", MessageBoxButton.OK, MessageBoxImage.Information);
+                $"Parsed BITS database; added {added} record(s) to the current session (download URLs/paths recovered, tagged Mode=Offline)." + OfflineLoadNote(provider, out var loadIcon),
+                "Load BITS", MessageBoxButton.OK, loadIcon);
         }
         catch (Exception ex)
         {
@@ -3075,8 +3075,8 @@ public partial class MainWindow : Window
             Mouse.OverrideCursor = null;
 
             MessageBox.Show(
-                $"Parsed WMI repository; recovered {added} subscription record(s) — filters, consumers, and bindings (tagged Mode=Offline, Category=Persistence).\n\nTriage only: verify a suspicious consumer's command/script against the live repository.",
-                "Load WMI", MessageBoxButton.OK, MessageBoxImage.Information);
+                $"Parsed WMI repository; recovered {added} subscription record(s) — filters, consumers, and bindings (tagged Mode=Offline, Category=Persistence).\n\nTriage only: verify a suspicious consumer's command/script against the live repository." + OfflineLoadNote(provider, out var loadIcon),
+                "Load WMI", MessageBoxButton.OK, loadIcon);
         }
         catch (Exception ex)
         {
@@ -3201,6 +3201,17 @@ public partial class MainWindow : Window
         extras["toolVersion"] = ToolVersionProvider.GetCurrentVersion(typeof(MainWindow));
         if (_lastSigmaManifest is not null)
             extras[WinDFIR.Core.Detection.Sigma.SigmaDetectionService.ManifestKey] = _lastSigmaManifest;
+        if (_offlineLoads.Count > 0)
+            extras[CollectionTrustAssessor.OfflineSourcesKey] = OfflineSourceManifest.Build(_offlineLoads);
+        if (_index is InMemoryActivityIndex liveIndex)
+            extras[CollectionTrustAssessor.IndexEvictedEventsKey] = liveIndex.EvictedEvents;
+        // An export taken while the one-shot live event log read is still running is marked incomplete.
+        var liveEventLog = _providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
+        if (liveEventLog is not null)
+        {
+            extras[CollectionTrustAssessor.EventLogChannelsKey] = EventLogProvider.BuildChannelManifest(liveEventLog.LiveChannelReads);
+            extras[CollectionTrustAssessor.EventLogReadCompleteKey] = liveEventLog.LiveReadFinished;
+        }
 
         if (etwStats != null && etwStats.TotalDrops.Count > 0)
             extras["etwTotalDrops"] = etwStats.TotalDrops;

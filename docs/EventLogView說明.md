@@ -15,6 +15,10 @@ Event Log View 專門顯示由 `EventLogProvider` 產生的事件，提供以 Lo
 - **關鍵欄位**：Timestamp、LogName、EventId、Level、Source、Summary
 - **全文搜尋**：支援 Summary / Source / Level / EventId
 
+## 讀取範圍
+- Live：一次性讀取各頻道**最新**的 20,000 筆（不持續訂閱新事件）；Security 需管理員。各頻道讀取筆數與是否截斷記於匯出 manifest 的 `eventLogChannels`。2026-12-05 前誤讀最舊的 20,000 筆。
+- 離線 `.evtx`：讀到檔尾，不設上限。
+
 ## 資料來源
 - `WinDFIR.Providers\EventLogProvider.cs`
 - 欄位來自 ActivityEvent.Fields：

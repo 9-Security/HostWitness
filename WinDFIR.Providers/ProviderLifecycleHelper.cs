@@ -38,8 +38,8 @@ public sealed record OfflineSourceStatus(
     double ElapsedSeconds,
     IReadOnlyList<OfflineFileResult> Files)
 {
-    /// <summary>True only when the provider finished and every file was read to the end.</summary>
-    public bool AllFilesParsed => Completed && Files.All(f => f.Succeeded);
+    /// <summary>True only when the provider finished and every file was read to the end with no record skipped.</summary>
+    public bool AllFilesParsed => Completed && Files.All(f => f.IsComplete);
 }
 
 public static class ProviderLifecycleHelper
@@ -178,4 +178,32 @@ public static class ProviderLifecycleHelper
 
         return stopExceptions;
     }
+}
+
+/// <summary>The <c>offlineSources</c> manifest entry (read by <c>CollectionTrustAssessor</c>), shared by Agent and UI.</summary>
+public static class OfflineSourceManifest
+{
+    public static List<Dictionary<string, object?>> Build(IEnumerable<OfflineSourceStatus> statuses) =>
+        statuses.Select(s => new Dictionary<string, object?>
+        {
+            ["provider"] = s.Provider,
+            ["sources"] = s.Sources,
+            ["completed"] = s.Completed,
+            ["timedOut"] = s.TimedOut,
+            ["error"] = s.Error,
+            ["elapsedSeconds"] = s.ElapsedSeconds,
+            ["files"] = s.Files.Select(f => new Dictionary<string, object?>
+            {
+                ["path"] = f.Path,
+                ["records"] = f.Records,
+                ["recordsSkipped"] = f.RecordsSkipped,
+                ["error"] = f.Error,
+                ["warning"] = f.Warning
+            }).ToList()
+        }).ToList();
+
+    /// <summary>Status of a provider run to completion on demand (UI loads): finished, with its per-file results.</summary>
+    public static OfflineSourceStatus FromCompletedRun(IOfflineSourceProvider provider) =>
+        new(provider.Name, provider.OfflineSourcePaths.ToArray(), Completed: true, TimedOut: false, Error: null, ElapsedSeconds: 0,
+            ProviderLifecycleHelper.MergeFileResults(provider.OfflineSourcePaths, provider.OfflineFileResults, completed: true));
 }
