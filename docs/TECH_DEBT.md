@@ -230,7 +230,8 @@
 - M4／M5：新增 `TextSanitizer`（控制字元與雙向文字字元），用於 Agent 主控台輸出、`CollectionWarnings` 與 Collection Trust 顯示的所有值。
 - M6：`CollectionWarnings` 上限 500 則、每則 500 字；Collection Trust 新增「Collection warnings」黃燈；匯出後的警告也會印出。
 - L2：`--offline-timeout` 限 0–4,000,000。L3：取不到頻道總筆數時以是否套用視窗判斷截斷。L4：UI 載入離線檔顯示逐檔結果，並寫入匯出的 `offlineSources` 與 `indexEvictedEvents`。L5：腳本訊息與狀態欄位改為 `evidenceIncomplete`／`done_evidence_incomplete`。
-- **未處理**：L1 `--offline-timeout` 為協作式上限，讀取卡在 I/O 時停止 provider 會一直等待（需為停止加上限並在逾時後卸離事件處理器）；L6 採集前檢查與解析之間的時間差（影響無害）。
+- L1（已修正）：`StopProvidersAsync(providers, stopTimeout)` 每個 provider 最多等 60 秒，停止在自己的 task 上執行（同步卡住也不影響）；逾時者列入 `ProviderStopResult.TimedOut`。Agent 以 `ProviderEventGate` 轉送每個 provider 的事件，停止步驟後關閉，被放棄的執行緒之後產生的事件不會進入 index；結束代碼 `5`、manifest `providersAbandoned`、Collection Trust「Provider shutdown」。被放棄的讀取執行緒與檔案 handle 留到程序結束（provider 都在背景 thread-pool 上，不會讓程序無法結束）。UI 仍使用無上限的停止（使用者可自行關閉）。
+- **未處理**：L6 採集前檢查與解析之間的時間差（影響無害）。
 
 ---
 

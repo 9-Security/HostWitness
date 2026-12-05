@@ -154,6 +154,49 @@ public static class ProviderLifecycleHelper
         }
     }
 
+    /// <summary>
+    /// Stops providers in reverse order, giving each at most <paramref name="stopTimeout"/>. A provider whose stop does
+    /// not finish in time (typically a read blocked in I/O, e.g. on a stalled network share) is abandoned and listed
+    /// in <see cref="ProviderStopResult.TimedOut"/>; its thread may keep running, so the caller must stop accepting
+    /// its events (see <see cref="ProviderEventGate"/>). Each stop runs on its own task, so a stop that blocks
+    /// synchronously cannot hold up the caller either.
+    /// </summary>
+    public static async Task<ProviderStopResult> StopProvidersAsync(
+        IEnumerable<IProvider> providers, TimeSpan stopTimeout, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(providers);
+        if (stopTimeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(stopTimeout), "Stop timeout must be positive.");
+
+        var failures = new List<Exception>();
+        var timedOut = new List<IProvider>();
+        foreach (var provider in providers.Reverse())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var stop = Task.Run(() => provider.StopAsync(cancellationToken), CancellationToken.None);
+            try
+            {
+                await stop.WaitAsync(stopTimeout, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                timedOut.Add(provider);
+                // Observe a late failure so it does not surface as an unobserved task exception.
+                _ = stop.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                failures.Add(new InvalidOperationException($"Failed to stop provider '{provider.Name}'.", ex));
+            }
+        }
+
+        return new ProviderStopResult(failures, timedOut);
+    }
+
     public static async Task<IReadOnlyList<Exception>> StopProvidersAsync(IEnumerable<IProvider> providers, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(providers);
@@ -177,6 +220,39 @@ public static class ProviderLifecycleHelper
         }
 
         return stopExceptions;
+    }
+}
+
+/// <summary>Outcome of a bounded stop: providers whose stop failed, and providers abandoned because it never finished.</summary>
+public sealed record ProviderStopResult(IReadOnlyList<Exception> Failures, IReadOnlyList<IProvider> TimedOut);
+
+/// <summary>
+/// Lets a host stop accepting a provider's events at a definite point. Once <see cref="Close"/> returns, no event
+/// is forwarded any more, even from a thread that was still running (an abandoned provider), so nothing can be
+/// added to the index while it is analysed or exported.
+/// </summary>
+public sealed class ProviderEventGate
+{
+    private readonly object _lock = new();
+    private bool _open = true;
+
+    /// <summary>Runs <paramref name="forward"/> unless the gate is closed; returns whether it ran.</summary>
+    public bool TryForward<T>(T item, Action<T> forward)
+    {
+        lock (_lock)
+        {
+            if (!_open)
+                return false;
+            forward(item);
+            return true;
+        }
+    }
+
+    /// <summary>Closes the gate, waiting for an event being forwarded right now to finish.</summary>
+    public void Close()
+    {
+        lock (_lock)
+            _open = false;
     }
 }
 

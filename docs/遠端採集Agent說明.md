@@ -39,7 +39,7 @@ HostWitness.Agent.exe --sigma-check=規則資料夾
 - **--srum=... / --bits=... / --wmi=...**：提供 `SRUDB.dat` / `qmgr.db` / `OBJECTS.DATA` 檔路徑以啟用對應的**選用**採集器（無預設路徑，需明確指定）。
 - **離線檔先檢查、再解析到底**：
   - **採集前檢查**：`--evtx/--srum/--bits/--wmi` 的每個檔案都要存在、非空、可讀；被 Windows 鎖住、權限不足、給成資料夾，或 SRUM 與 BITS 的 ESE page size 不同（同一程序只能開一種），都會列出原因並以結束代碼 `1` 結束、**不開始採集**。
-  - **解析到底**：離線檔不受採集秒數限制，也不受 live 的每日誌 20,000 筆上限；Agent 會等它們解析完才停止（採集秒數只決定 live 採集至少跑多久）。**--offline-timeout=秒數** 為等待上限，預設 1800，`0` = 不限，最大 4,000,000。注意這是**協作式**上限：若讀取卡在無回應的網路磁碟等 I/O 上，停止 provider 時仍會等待（已知限制）。
+  - **解析到底**：離線檔不受採集秒數限制，也不受 live 的每日誌 20,000 筆上限；Agent 會等它們解析完才停止（採集秒數只決定 live 採集至少跑多久）。**--offline-timeout=秒數** 為等待上限，預設 1800，`0` = 不限，最大 4,000,000。讀取卡在無回應的網路磁碟等 I/O 上時，逾時無法中斷它；為此停止 provider 時每個最多等 60 秒；逾時的 provider 被放棄（執行緒可能仍在跑，但它的事件會在匯出前被擋下，不會混入 snapshot），Agent 照常匯出並以結束代碼 `5` 結束，manifest 記錄 `providersAbandoned`，Collection Trust「Provider shutdown」紅燈。
   - **頻道不存在也會記錄**：Security／System／Application 不存在視為錯誤；選用頻道（Sysmon 等）不存在會標為 not installed（取消註冊頻道也是反鑑識手法，因此要看得到）。
   - **主控台輸出會過濾控制字元與雙向文字字元**，主機檔名或例外訊息無法偽造輸出行。
   - **逐檔結果**：manifest 的 `offlineSources` 記錄每個 provider 的 `completed`、`timedOut`、`elapsedSeconds`，以及每個檔案的 `records`（讀到幾筆）、`error`、`warning`（例如無法解碼而略過的記錄、SRUM 表格上限）。任一檔失敗或未讀到 → Collection Trust **紅燈**、stderr 印 `INCOMPLETE`；只有 warning → **黃燈**。仍會匯出，結束代碼為 `5`（見下方結束代碼表）。
@@ -61,7 +61,7 @@ HostWitness.Agent.exe --sigma-check=規則資料夾
 | **2** | 採集**停止**階段有失敗（任一 `StopAsync` 回報錯誤）；**不會**匯出 Snapshot（stderr 會標示 export skipped）。錯誤訊息於 stderr。 |
 | **3** | 已使用 `--repo` 發布：Snapshot **匯出成功**，但發布到中央 repository 失敗（本機 bundle 仍完整無損，可手動回傳）。錯誤訊息於 stderr。 |
 | **4** | `--sigma-check`：資料夾中有無法載入的規則（全部可載入時為 0）。 |
-| **5** | Snapshot **已匯出**（有 `--repo` 時也已發布），但**證據不完整**，任一即是：`--evtx/--srum/--bits/--wmi` 有檔案失敗、未讀到、達 `--offline-timeout` 或有記錄無法解碼；live 事件記錄讀取在完成前被中止；Security／System／Application 無法讀取（**未以管理員執行時 Security 必然讀不到，因此結束代碼為 5**）或不存在；任一頻道有記錄無法解碼；事件 index 滿了而淘汰事件；超過匯出上限 50 萬筆。stderr 最後會列出 `Evidence is INCOMPLETE` 與每個原因，細節見 manifest 與 Collection Trust。bundle 仍應回傳（部分證據仍是證據），但不可視為完整採集。發布失敗時優先回傳 `3`。 |
+| **5** | Snapshot **已匯出**（有 `--repo` 時也已發布），但**證據不完整**，任一即是：`--evtx/--srum/--bits/--wmi` 有檔案失敗、未讀到、達 `--offline-timeout` 或有記錄無法解碼；live 事件記錄讀取在完成前被中止；Security／System／Application 無法讀取（**未以管理員執行時 Security 必然讀不到，因此結束代碼為 5**）或不存在；任一頻道有記錄無法解碼；事件 index 滿了而淘汰事件；超過匯出上限 50 萬筆；有 provider 在 60 秒內停不下來而被放棄。stderr 最後會列出 `Evidence is INCOMPLETE` 與每個原因，細節見 manifest 與 Collection Trust。bundle 仍應回傳（部分證據仍是證據），但不可視為完整採集。發布失敗時優先回傳 `3`。 |
 
 自動化腳本請以結束代碼判斷是否應回傳或重試；勿僅依主控台「Done」字樣判斷成功。
 
@@ -283,4 +283,4 @@ robocopy \\TARGET_PC\C$\Collect D:\Snapshots\TARGET_PC /E /MIR /R:2 /W:5
 
 ---
 
-**文件更新**：2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。
+**文件更新**：2026-12-05（停止 provider 設上限，卡住的 provider 被放棄而非讓 Agent 卡死）；2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。

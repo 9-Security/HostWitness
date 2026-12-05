@@ -45,6 +45,7 @@ internal static class Program
     private const int DefaultCollectSeconds = 30;
     private const int DefaultOfflineTimeoutSeconds = 1800;
     private const int ExitEvidenceIncomplete = 5;
+    private const int StopTimeoutSeconds = 60;
     private const int MaxOfflineTimeoutSeconds = 4_000_000; // timer limit is about 49.7 days
 
     public static async Task<int> Main(string[] args)
@@ -97,13 +98,14 @@ internal static class Program
         _ = CollectionWarnings.SnapshotAndClear();
 
         using var cts = new CancellationTokenSource();
+        // One gate per provider: closed after the stop step, so a provider abandoned with its thread still running
+        // cannot add events while the index is analysed and exported.
+        var gates = new List<ProviderEventGate>();
         foreach (var p in providers)
         {
-            p.EventProduced += (_, evt) =>
-            {
-                var normalized = ActivityEventNormalizer.Normalize(evt);
-                index.AddEvent(normalized);
-            };
+            var gate = new ProviderEventGate();
+            gates.Add(gate);
+            p.EventProduced += (_, evt) => gate.TryForward(ActivityEventNormalizer.Normalize(evt), index.AddEvent);
         }
 
         Console.WriteLine("Starting providers...");
@@ -133,17 +135,27 @@ internal static class Program
 
         Console.WriteLine("Stopping providers...");
         cts.Cancel();
-        var stopExceptions = await ProviderLifecycleHelper.StopProvidersAsync(providers, CancellationToken.None);
-        if (stopExceptions.Count > 0)
+        var stopResult = await ProviderLifecycleHelper.StopProvidersAsync(providers, TimeSpan.FromSeconds(StopTimeoutSeconds));
+        foreach (var gate in gates)
+            gate.Close();
+        if (stopResult.Failures.Count > 0)
         {
-            foreach (var ex in stopExceptions)
+            foreach (var ex in stopResult.Failures)
                 Console.Error.WriteLine($"Provider stop failed: {S(ex.Message)}");
             Console.Error.WriteLine("Export skipped because one or more providers failed to stop cleanly.");
             return 2;
         }
+        var abandoned = stopResult.TimedOut.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var name in abandoned)
+            Console.Error.WriteLine($"WARNING: provider {name} did not stop within {StopTimeoutSeconds} s (a read is probably blocked in I/O); " +
+                "it was abandoned and nothing it produces from now on is kept.");
 
         // A file cut off by the timeout records how far it got only when its provider stops, so report after stop.
-        offlineSources = ProviderLifecycleHelper.RefreshFileResults(offlineSources, providers);
+        offlineSources = ProviderLifecycleHelper.RefreshFileResults(offlineSources, providers)
+            .Select(s => abandoned.Contains(s.Provider)
+                ? s with { Completed = false, Error = $"Did not stop within {StopTimeoutSeconds} s (read blocked); abandoned." }
+                : s)
+            .ToList();
         ReportOfflineSources(offlineSources, options.OfflineTimeoutSeconds);
         ReportLiveEventLog(providers);
 
@@ -208,6 +220,7 @@ internal static class Program
             if (offlineSources.Count > 0)
                 manifestExtras[CollectionTrustAssessor.OfflineSourcesKey] = OfflineSourceManifest.Build(offlineSources);
             manifestExtras[CollectionTrustAssessor.IndexEvictedEventsKey] = evictedEvents;
+            manifestExtras[CollectionTrustAssessor.ProvidersAbandonedKey] = abandoned.ToList();
             var liveEventLog = providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
             if (liveEventLog is not null)
             {
@@ -278,6 +291,7 @@ internal static class Program
             Console.Error.WriteLine("WARNING: " + warning);
 
         var incomplete = IncompleteEvidenceReasons(offlineSources, providers, evictedEvents, sourceEventCount);
+        incomplete.AddRange(abandoned.Select(name => $"provider {name} did not stop within {StopTimeoutSeconds} s and was abandoned; its remaining evidence is missing."));
         if (incomplete.Count > 0)
         {
             Console.Error.WriteLine($"Evidence is INCOMPLETE (exit code {ExitEvidenceIncomplete}); the snapshot was still exported:");

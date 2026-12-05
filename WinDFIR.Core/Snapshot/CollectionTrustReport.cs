@@ -89,6 +89,9 @@ public static class CollectionTrustAssessor
     /// <summary>Manifest key: provider warnings (locked/unparsable files, table caps) collected by the agent.</summary>
     public const string CollectionWarningsKey = "collectionWarnings";
 
+    /// <summary>Manifest key (Agent): providers that did not stop in time and were abandoned before export.</summary>
+    public const string ProvidersAbandonedKey = "providersAbandoned";
+
     /// <summary>
     /// Assesses the snapshot bundle located at <paramref name="folderPath"/> (the folder containing
     /// manifest.json/timeline.json, or a parent holding a <c>snapshot_*</c> child).
@@ -167,6 +170,8 @@ public static class CollectionTrustAssessor
                 signals.Add(BuildIndexEvictionSignal(GetInt64(root, IndexEvictedEventsKey)));
             if (root.TryGetProperty(CollectionWarningsKey, out var collectionWarnings))
                 signals.Add(BuildCollectionWarningsSignal(collectionWarnings));
+            if (root.TryGetProperty(ProvidersAbandonedKey, out var abandoned) || headless)
+                signals.Add(BuildProvidersAbandonedSignal(root.TryGetProperty(ProvidersAbandonedKey, out abandoned) ? abandoned : (JsonElement?)null));
 
             var overall = AggregateLevel(signals);
 
@@ -400,6 +405,21 @@ public static class CollectionTrustAssessor
         if (evicted.Value <= 0)
             return Green(name, "The in-memory index never filled; no events were evicted before export.");
         return Red(name, $"{evicted.Value:N0} oldest event(s) were evicted from the full index and are NOT in the snapshot (Index.MaxEvents).");
+    }
+
+    /// <summary>Providers abandoned because their stop never finished (a read blocked in I/O); their remaining evidence is missing.</summary>
+    private static CollectionTrustSignal BuildProvidersAbandonedSignal(JsonElement? abandoned)
+    {
+        const string name = "Provider shutdown";
+        if (abandoned is not { ValueKind: JsonValueKind.Array } list)
+            return Unknown(name, "Whether every provider stopped cleanly is not recorded.");
+        var names = list.EnumerateArray()
+            .Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() : "malformed entry")
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .ToList();
+        if (names.Count == 0)
+            return Green(name, "Every provider stopped cleanly before export.");
+        return Red(name, $"Abandoned because they did not stop in time (a read was probably blocked in I/O): {Truncate(string.Join(", ", names))}. Evidence they had not yet produced is missing.");
     }
 
     /// <summary>Provider warnings (locked or unparsable files, table caps) recorded by the agent.</summary>
