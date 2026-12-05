@@ -1,42 +1,53 @@
 # 技術債與架構備忘 (Technical Debt)
 
-本文件集中記錄已知技術債、過渡方案與後續重構方向。與 `ARCHITECTURE.md` §7 互補。
+本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 **v1.3.1** 程式現況。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
 
-**處理狀態摘要**：§1 Registry 中期已實作，Live 模式已標示為「非鑑識」；Live 啟用條件集中於 `RegistryLivePolicy`（見 §1）；P/Invoke 文件同步規則已收斂；UI 使用者觸發之 `Process.Start`／ShellExecute 已集中於 `ShellLaunchHelper`（見「中長期排程」優先 2）；§3 **完整持久化**僅文件化決策框架，**未**實作 canonical store／migration；§2 視圖與 Detach 註冊表已抽出為 ViewRegistryService，LiveTcp 分離工具列的 nullable / NRE 風險已於 2026-03-20 收斂；§3 Session 還原已實作；§4 已預留 ViewRegistryService 供未來 Docking 替換實作；§5 P/Invoke 已加註解與文件連結；`KeyGenerator` 舊 API 測試已降級為相容性測試並補上主路徑／Registry 回歸測試。**中長期工作優先順序**見下方專節（依風險、對 stable 邊界之影響、投資報酬排序）。
+**處理狀態摘要**
+
+| 項目 | 狀態 |
+|------|------|
+| §1 Registry Live 路徑 | ✅ 已收斂：Live 僅為 explicit opt-in 的 non-forensic inspector，啟用條件集中於 `RegistryLivePolicy`；是否移除延後至下一個 major 版本 |
+| §2 UI 耦合（分頁／工具列／Detach） | ✅ 已抽出 `MainViewModel`、`ViewRegistryService` |
+| §3 Index 持久化 | ✅ Session 還原（含 schema 版本檢查）與 SQLite 匯出／分頁載入已實作；**完整 canonical store 未實作**，仍依決策框架 |
+| §4 Docking | ⏸ 以 Detach／Restore 滿足需求，未開工 |
+| §5 P/Invoke | ✅ `SafeRegistryHandle`、無 `DangerousGetHandle`，註解與文件連結已補 |
+| §6 `MainWindow.xaml.cs` 過大 | ❌ **新增**：約 4,600 行，為目前最大結構債 |
+| §7 匯出格式版本治理 | ❌ **新增**：SQLite 不拒絕較新版本、manifest 無格式版本 |
+| §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
+| §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
+| §10 Obsolete API | ⏸ 保留相容，待移除 |
+| `ShellExecute`／`Process.Start` hardening | ✅ 全部集中於 `ShellLaunchHelper`（UI 內已無其他 `Process.Start` 呼叫處） |
 
 ---
 
 ## 中長期排程（優先順序 + 建議處理方式）
 
-排序原則：**風險**、**對 stable 邊界定義之影響**、**投資報酬**。一句話：**先處理 Registry Live 的產品決策，再做 ShellExecute／Process.Start hardening；Index 完整持久化與完整 Docking 可排到 stable sign-off 之後。**
+排序原則：**風險**、**對 stable 邊界定義之影響**、**投資報酬**。先前的優先 1（Registry Live 產品決策）與優先 2（ShellExecute hardening）已完成，見 §1 與文末「已完成項目」。
 
-### 優先 1 — Registry Live 路徑收斂或移除
+### 優先 1 — 拆分 `MainWindow.xaml.cs`（§6）
 
-- **理由**：同時牽涉鑑識語義、Live API／P/Invoke 可信度與產品邊界；為目前技術債中與「鑑識／非鑑識」分界最緊密的一項。現況與過渡說明見 **§1**、**§5**、`docs\RegistrySearch說明.md` 過渡方案一節。
-- **目前版本正式決策（2026-03-20）**：
-  - **保留** Live Registry 路徑。
-  - 其定位明確為 **explicit opt-in** 的 **non-forensic inspector**。
-  - **不屬於**預設 stable / forensic workflow。
-  - 鑑識主路徑仍以 **Offline Hive** 為準。
-  - UI、Agent 與 manifest / metadata 對「是否啟用 Live Registry」的判斷與敘述，必須走同一套政策／閘道，不得各自實作。
-  - **是否移除** Live Registry 路徑，延後至**下一個 major 版本規劃**再重新評估。
-- **若決定保留**：將 Live 路徑**再隔一層抽象**（單一政策／閘道），避免 UI、Agent、manifest 各寫一套規則。✅ **已實作**：`WinDFIR.Core.Settings.RegistryLivePolicy` 為唯一啟用條件；`CollectionMetadataBuilder.IsLiveRegistryEnabled` 轉送該閘道；`MainWindow` 與 `WinDFIR.Agent` 僅透過此閘道決定是否建立 `RegistrySearchProvider`；Registry Search 自訂查詢重用與啟動時相同的 provider 實例（`RunQueriesAsync`），不再另行 `new`。
+- **理由**：所有新功能（snapshot、publish、trust、cross-source、session）都持續堆進 code-behind，變更風險與測試難度隨之上升；`WinDFIR.Tests` 只能測 pure helper，無法測 MainWindow 的流程。
+- **建議處理方式**：**漸進抽出**，不全面重寫。依功能邊界逐一抽成 Core 服務或 ViewModel（例如 provider 生命週期／事件匯流、snapshot 開啟與匯出、publish、session），每抽一塊補上對應測試。**新功能一律不要再加進 MainWindow**。
 
-### 優先 2 — `Process.Start` / ShellExecute hardening
+### 優先 2 — 匯出格式版本治理（§7）
 
-- **理由**：非最大架構債，但**風險面小、收益直接**，實作成本明顯低於 Docking 或完整 Index 持久化。
-- **建議處理方式**：抽**單一 helper**，統一處理：**允許的 scheme／路徑類型**、**正規化**、**失敗記錄**、**錯誤提示**。最低限度：**僅允許**本機檔案、本機資料夾、`http`／`https`，其餘**一律拒絕**；**不要**讓各 View 直接 `Process.Start(...)` 各寫一套。
-- ✅ **已實作（UI）**：`WinDFIR.UI.Services.ShellLaunchHelper` — Settings 說明連結走 `TryOpenRegistryHelpLink`（僅應用程式目錄內既有檔案或 `http`／`https`）；Process 檢視「開啟目錄」走 `TryRevealPathInExplorer`（僅已存在的本機檔案 `/select` 或資料夾）。失敗時 `Debug.WriteLine` + `MessageBox`。新增呼叫處請改走此 helper，勿在 View 內直接 `Process.Start`。
+- **理由**：自 v1.3.0 起 snapshot bundle 透過 case repository 在多主機間交換，已實質成為「可交換格式」；SQLite 匯出亦可能被他機開啟。目前缺少版本拒絕規則，新舊版本混用時可能靜默誤讀。
+- **建議處理方式**：SQLite 載入遇到**較新** `schema_version` 時拒絕並提示（比照 `SessionPersistence`）；`manifest.json` 加入明確格式版本欄位，並由 `SnapshotImporter`／`CollectionTrustReport` 檢查。
 
-### 優先 3 — Index 完整持久化
+### 優先 3 — Intake 伺服器 hardening（§8）
 
-- **理由**：屬**產品能力升級**，非眼前 release 風險；一旦實作會碰 **schema、版本治理、migration**，應在有明確需求時再開。背景與**開工前必答題**見 **§3**「完整持久化：決策框架」。
-- **建議處理方式**：**先定目標再寫 code**（細項已展開於 §3）；**不要**在未定案前實作 canonical store 或大量 migration 邏輯。
+- **理由**：屬安全面；目前靠文件要求「僅在可信 LAN 或 TLS 反向代理後執行」。
+- **建議處理方式**：加入可設定的單檔／總量上傳上限與請求速率限制；評估內建 HTTPS 綁定或於未設定 TLS 時啟動警告。變更須走 security review。
 
-### 優先 4 — 完整 Docking UI
+### 優先 4 — Index 完整持久化（§3）
 
-- **理由**：Detach／Restore 已可滿足多視窗檢視；此項偏 **UX／架構整潔**，非當前鑑識或 stable release 核心風險。背景見 **§4**。
-- **建議處理方式**：**僅在**現有多視窗模式**被證明不足**時再開工。若要做：**維持 ViewRegistryService 邊界**，先做**小型 prototype**，**避免**在 MainWindow **全面重寫**。
+- **理由**：產品能力升級，非 release 風險；需先回答 §3 決策框架。
+- **建議處理方式**：**先定目標再寫 code**；在未定案前不實作 canonical store 或大量 migration 邏輯。
+
+### 優先 5 — 完整 Docking UI（§4）
+
+- **理由**：偏 UX／架構整潔；Detach／Restore 已滿足多視窗檢視。
+- **建議處理方式**：**僅在**現有多視窗模式被證明不足時再開工；維持 `ViewRegistryService` 邊界，先做小型 prototype，且應排在 §6 拆分之後。
 
 ---
 
@@ -44,39 +55,30 @@
 
 **現狀**
 
-- **RegistrySearchProvider**：使用 Live Registry API + P/Invoke `RegQueryInfoKey`（SafeHandle）取得 LastWriteTime；程式內已標註為過渡方案。
-- **產品定位**：Live Registry 僅作為 **explicit opt-in** 的 **non-forensic inspector**；**不屬於**預設 stable / forensic workflow，且不可與 Offline Hive 並列為同等鑑識路徑。
-- **Live 啟用條件**：僅 `RegistryLivePolicy.IsLiveRegistryEnabled`（`UiSettings`：須關閉「僅離線登錄檔」且開啟「實驗性 Live Registry」）。請勿在 UI／Agent 複製該布林式；manifest／preflight 請用 `CollectionMetadataBuilder.IsLiveRegistryEnabled`（內部同上）。
-- **文件與實作同步**：變更 `RegQueryInfoKey` 的 DllImport 宣告、參數型別或 `RegistryKey.Handle` 傳遞方式時，須於**同一 PR／同一變更**更新 `RegistrySearchProvider.cs` 此區註解、`docs\LIMITATIONS.md` §2、`docs\RegistrySearch說明.md` 相關句段，以及本節與 §5 的敘述，避免實作與文件漂移。
-- **OfflineHiveRegistryProvider**：鑑識優先路徑，支援 VSS 快照、離線 Hive 解析（SYSTEM/SOFTWARE/NTUSER/USRCLASS 等）。
+- **RegistrySearchProvider**：使用 Live Registry API + P/Invoke `RegQueryInfoKey`（`SafeRegistryHandle`）取得 LastWriteTime；程式內已標註為過渡方案。
+- **正式決策（2026-03-20，現行有效）**：保留 Live Registry，定位為 **explicit opt-in** 的 **non-forensic inspector**；**不屬於**預設 stable / forensic workflow；鑑識主路徑以 **Offline Hive**（`OfflineHiveRegistryProvider`，含 VSS 與 raw disk）為準。是否移除延後至**下一個 major 版本**再評估。
+- **Live 啟用條件**：僅 `RegistryLivePolicy.IsLiveRegistryEnabled`（`UiSettings`：須關閉「僅離線登錄檔」且開啟「實驗性 Live Registry」）。UI、Agent 只透過此閘道決定是否建立 `RegistrySearchProvider`；manifest／preflight 使用 `CollectionMetadataBuilder.IsLiveRegistryEnabled`（轉送同一閘道）。請勿在他處複製該布林式。
+- **Registry Search 自訂查詢**：重用啟動時的同一 provider 實例（`RunQueriesAsync`），不另行 `new`。
+- **UI 標示**：Live 模式時選單 ToolTip 與 Registry Search 對話框標示「Live (non-forensic)」。
+- **Cross-source 依賴**：`CrossSourceRunKeyAnalyzer`（Run key live vs offline 比對）需要 Live Registry 事件，因此在預設鑑識設定下為 no-op。若未來移除 Live 路徑，需改以其他方式取得 live 視角（或接受此檢查移除）。
+- **文件與實作同步**：變更 `RegQueryInfoKey` 的 DllImport 宣告、參數型別或 handle 傳遞方式時，須於**同一變更**更新 `RegistrySearchProvider.cs` 註解、`docs\LIMITATIONS.md` §2、`docs\RegistrySearch說明.md` 及本節與 §5。
 
-**過渡計畫**
-
-1. **短期**：維持現狀。Live Registry 供即時檢視與部分查詢；鑑識分析以 Offline Hive（含 VSS）為主，文件與 UI 建議優先使用離線路徑。
-2. **中期**：✅ 已實作 — Settings 可勾選「僅離線登錄檔」（Ui.RegistryUseOfflineOnly）；重啟後不加入 RegistrySearchProvider，Advanced → Registry Search 顯示為 offline: custom only。
-3. **長期**：目前版本已定案為「保留，但僅作為 explicit opt-in 的 non-forensic inspector」；重大改版時再評估是否移除 Live Registry 依賴。**決策步驟與優先序**見本文件開頭「**中長期排程**」**優先 1**。
-
-**UI 標示**：✅ Live 模式時，選單 ToolTip 與 Registry Search 對話框已標示「Live (non-forensic)」，並建議鑑識使用 Offline Hive（Settings → 僅離線登錄檔）。
-
-**參考**：`ARCHITECTURE.md` §7、`docs\RegistrySearch說明.md`、`docs\LIMITATIONS.md` §2（Rootkit/API hooking）。
+**參考**：`ARCHITECTURE.md` §11.3、§13；`docs\RegistrySearch說明.md`；`docs\LIMITATIONS.md` §2、§26。
 
 ---
 
-## 2. UI 與 MainWindow 耦合
+## 2. UI 與 MainWindow 耦合（分頁／工具列／Detach）
 
 **已做**
 
 - **MainViewModel**：集中管理 `SelectedDynamicTabIndex`、`SelectedStaticTabIndex`（TwoWay 綁定至 TabControl）；`CurrentContentKey`、`ToolbarViewType` 由選中分頁導出。
-- **工具列**：按鈕顯示由 `ToolbarViewType` 綁定 + `ToolbarViewTypeToVisibilityConverter` 驅動，已移除 code-behind 的 `UpdateToolbarVisibility`。
-- **Detach 按鈕**：圖示（Detach/Restore）與 ToolTip 由 `MainViewModel.IsDetachRestoreMode`、`DetachButtonToolTip` 與 `UpdateDetachState(bool)` 驅動，MainWindow 僅在狀態變更時呼叫 `UpdateDetachState`。
-- **UpdateSharedContent**：依 `CurrentContentKey` 驅動視圖與 Detach 佔位；Detach 狀態更新後呼叫 `UpdateDetachButtonState()` 同步 ViewModel。
-- **ViewRegistryService**：✅ 視圖實例與 Detach 視窗/視圖字典已抽出至 `WinDFIR.UI.Services.ViewRegistryService`；MainWindow 建立視圖後註冊於服務，取得視圖與 Detach 狀態皆透過服務，利於未來 Docking 替換實作。
+- **工具列**：按鈕顯示由 `ToolbarViewType` + `ToolbarViewTypeToVisibilityConverter` 驅動（已無 code-behind 的 `UpdateToolbarVisibility`）。
+- **Detach 按鈕**：圖示與 ToolTip 由 `MainViewModel.IsDetachRestoreMode`、`DetachButtonToolTip`、`UpdateDetachState(bool)` 驅動。
+- **ViewRegistryService**：視圖實例與 Detach 視窗／視圖字典由 `WinDFIR.UI.Services.ViewRegistryService` 持有，MainWindow 只透過服務存取。
 
-**未做／可選**
+**未做**：分頁與 Detach 以外的流程（provider、snapshot、publish 等）仍在 MainWindow code-behind，見 §6。
 
-- 若未來改為完整 Docking，可實作另一服務取代 ViewRegistryService，或由 ViewModel 持有視圖鍵對應。
-
-**參考**：`ARCHITECTURE.md` §5、§7。
+**參考**：`ARCHITECTURE.md` §11.2。
 
 ---
 
@@ -84,17 +86,17 @@
 
 **現狀**
 
-- **Session 還原**：✅ 已實作。關閉時自動將目前 Index 寫入 `%AppData%\HostWitness\last_session`（`timeline.json` + `meta.json`）；`meta.json` 含 **`sessionSchemaVersion`**（目前為 1），還原時若版本高於目前程式支援會拒絕載入並提示更新；`TryLoadSession` 對缺欄之舊 meta 仍相容。另提供 **File → Save session now** 手動儲存。
-- **實作位置**：`WinDFIR.Core.Snapshot.SessionPersistence`（Save / GetSavedSessionInfo / LoadEvents）、MainWindow Closing / Loaded / SaveSessionMenuItem。
-- **與「完整持久化」的關係**：`last_session` 屬**工作階段／還原用途**的快照式 JSON，**不是**長期 canonical store；匯出至 SQLite 等路徑若存在，亦應與下述「單一真實來源」決策對齊，避免兩套並行規則。
+| 機制 | 用途 | 版本處理 |
+|------|------|----------|
+| `SessionPersistence`（`%AppData%\HostWitness\last_session`：`timeline.json` + `meta.json`） | 工作階段還原；關閉時自動儲存，另有 **File → Save session now** | `sessionSchemaVersion`（目前 1）；遇較新版本**拒絕載入**並提示，舊 meta 缺欄仍相容 |
+| `SqliteIndexPersistence` | 匯出 SQLite 供離線查詢；可分頁載回 UI（`LoadEventsPage` → `SnapshotActivityIndex`） | `schema_version`（目前 2）；v1 → v2 自動補 `category` 欄位；**不拒絕較新版本**，見 §7 |
+| Snapshot bundle（`SnapshotExporter`／`SnapshotImporter`） | 證據交付與跨主機交換（case repository） | 僅記錄 `toolVersion`，**無格式版本**，見 §7 |
 
-**可選方向（中長期）**
-
-- 技術選項仍可能包含 SQLite、自訂二進位或其他 store，以支援離線查詢、格式版本與實體鍵序列化；**實際選型應排在決策框架之後**。規劃優先序見「**中長期排程**」**優先 3**。
+三者都**不是**長期 canonical store。
 
 ### 完整持久化：決策框架（開工前必答，先文件後 code）
 
-**觸發條件**：有明確產品需求（例如：必須離線查詢百萬級事件、必須跨機交換「調查專案」、或必須與第三方工具鏈對接）再啟動；否則維持 Session 還原與既有匯出路徑即可。
+**觸發條件**：有明確產品需求（例如：必須離線查詢百萬級事件、必須跨機交換「調查專案」、或必須與第三方工具鏈對接）再啟動；否則維持既有 Session 還原、SQLite 匯出與 snapshot 路徑。
 
 **1 — 產品定位（主類型須定一個為主，可宣告次要目標）**
 
@@ -102,46 +104,101 @@
 |------|------|----------------------|
 | **Session cache** | 延續上次工作狀態、快速還原 | 可接受與記憶體模型相近的簡化 schema、壽命短、版本可較鬆；**不**必承諾與 snapshot／manifest 長期相容。 |
 | **分析資料庫** | 本機為主的查詢與關聯 | 強調索引、查詢計畫、容量與**單一 canonical store**；schema 與 migration 是核心成本。 |
-| **可交換格式** | 給他機或他工具匯入／匯出 | 強調**穩定欄位語意**、版本號、向後相容策略與**golden sample**；與「僅內部快取」要求不同。 |
+| **可交換格式** | 給他機或他工具匯入／匯出 | 強調**穩定欄位語意**、版本號、向後相容策略與 **golden sample**。目前 snapshot bundle 已實質扮演此角色（§7）。 |
 
-**2 — 單一 canonical store**
+**2 — 單一 canonical store**：決定執行期與儲存後的**唯一權威**在哪（僅 SQLite、僅某匯出包、或記憶體 + 明確 replay 規則），避免 UI、Core、匯出器各自延伸欄位或路徑慣例。
 
-- 決定「執行期與儲存後」的**唯一權威**在哪（例如：僅 SQLite、僅某匯出包、或記憶體 + 明確 replay 規則）。  
-- 避免 UI、Core、匯出器各自延伸一套欄位或路徑慣例而不經同一層。
+**3 — Schema version**：訂出版本欄位位置與**相容範圍**（例如同一 major 內向上相容、跨 major 需遷移工具）。
 
-**3 — Schema version**
+**4 — Migration policy**：載入舊版時**拒絕並提示**、**自動升級**、或**唯讀舊檔 + 另存新檔**，須明文選擇並界定由誰負責遷移。
 
-- 訂出版本欄位放哪（檔頭、表、manifest 旁掛 meta 等）。  
-- 訂出**相容範圍**（例如：同一 major 內向上相容、跨 major 需遷移工具）。
+**5 — 實作與驗證順序**：Importer／Exporter 與 UI 流程；**golden sample**（含邊界欄位）納入測試，版本 bump 時必跑。
 
-**4 — Migration policy**
-
-- 載入舊版時：**拒絕並提示**、**自動升級**、或**唯讀舊檔 + 另存新檔** — 須明文選擇與 UI 行為。  
-- 界定誰負責遷移（啟動時、匯入精靈、獨立 CLI）。
-
-**5 — 實作與驗證順序（在 1–4 定案後）**
-
-- Importer／Exporter 與 UI 流程。  
-- **Golden sample**：固定小／中樣本（含邊界欄位）納入測試，版本 bump 時必跑。  
-
-**參考**：`ARCHITECTURE.md`（Session／Index 描述）、`待修復問題記錄.md`（若有開案連結）。
+**參考**：`ARCHITECTURE.md` §8。
 
 ---
 
 ## 4. Docking / 獨立視窗
 
-**現狀**：動態與靜態分頁皆支援「Detach to Window」與「Restore to Main Window」；分離後浮動視窗有獨立工具列。視圖與 Detach 狀態已由 **ViewRegistryService** 持有，MainWindow 僅透過服務存取，利於未來替換為 Docking 實作。
+**現狀**：動態與靜態分頁皆支援「Detach to Window」與「Restore to Main Window」，分離後浮動視窗有獨立工具列。視圖與 Detach 狀態由 `ViewRegistryService` 持有，未來可替換為 Docking 實作。
 
-**可選方向**：完整 Docking（可拖曳、可停靠、可儲存版面）需較大 UI 重構；可實作新服務取代 ViewRegistryService 以提供 Docking 行為；目前以 Detach/Restore 滿足「多視窗同時檢視」需求。規劃順序見「**中長期排程**」**優先 4**。
+**可選方向**：完整 Docking（拖曳、停靠、儲存版面）需較大 UI 重構；目前以 Detach／Restore 滿足多視窗檢視。版面位置與分頁索引已由 `LayoutPersistence` 儲存／還原。規劃順序見「中長期排程」優先 5。
 
 ---
 
 ## 5. P/Invoke 與安全
 
-**現狀**：RegistrySearchProvider 使用 `RegQueryInfoKey(SafeRegistryHandle)`，未使用 `DangerousGetHandle`；已於程式內加註解標明過渡方案並連結 `docs\TECH_DEBT.md` §5、`docs\LIMITATIONS.md` §2。鑑識優先使用 Offline Hive。**維護規則**與 §1「文件與實作同步」相同：P/Invoke 介面或 handle 用法有變時，程式註解與上述文件一併更新。
+**現狀**：`RegistrySearchProvider` 使用 `RegQueryInfoKey(SafeRegistryHandle)`，未使用 `DangerousGetHandle`；程式內註解標明過渡方案並連結本文件與 `docs\LIMITATIONS.md` §2。鑑識優先使用 Offline Hive。維護規則同 §1「文件與實作同步」。
 
-**參考**：`docs\RegistrySearch說明.md`。與 Live Registry 相關之**產品決策優先序**見開頭「**中長期排程**」**優先 1**；**ShellExecute** 類 hardening 見**優先 2**。
+**參考**：`docs\RegistrySearch說明.md`。
 
 ---
 
-**文件更新**：2026-03-20（寫入 Registry Live 正式決策：保留，但僅作為 explicit opt-in 的 non-forensic inspector；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`／Registry Search；中長期排程／短期債／§1／§5 P/Invoke）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原已實作；§4 ViewRegistryService 預留 Docking；§5 P/Invoke 註解與文件連結）
+## 6. `MainWindow.xaml.cs` 過大（新增）
+
+**現狀**：`WinDFIR.UI/MainWindow.xaml.cs` 約 **4,600 行**，遠超其他檔案（次大為 `ETWMonitorProvider.cs` 約 1,100 行）。其中仍包含：live index 與 provider 生命週期、UI 事件佇列與刷新計時器、snapshot 開啟（完整性驗證、匯入、trust window）與匯出、SQLite 匯出／載入、session 儲存／還原、case repository 發布、cross-source 觸發、狀態列診斷（ETW drop、UI backpressure、`LiveCollectionAssessor`）。
+
+**影響**：這些流程無法單元測試（目前 UI 相關測試只涵蓋 pure helper，例如 merged MFT 的 `BuildMergedEntries`）；功能交錯，修改一處容易影響他處。
+
+**建議**：見「中長期排程」優先 1。可先抽的低風險邊界：
+- provider 啟停 + 事件正規化進 index 的管線（Agent 已有相同流程，可共用一個 Core 服務）；
+- snapshot 開啟流程（verify → import → trust report）；
+- publish 流程（`ArtifactSinkFactory` + 進度回報）。
+
+**參考**：`ARCHITECTURE.md` §11.2、§13。
+
+---
+
+## 7. 匯出格式版本治理（新增）
+
+**現狀**
+
+- **SQLite**（`SqliteIndexPersistence`）：寫入 `schema_version` = 2，載入時會自動將 v1 遷移至 v2。但 `EnsureSchema` 對**任何**不等於目前版本的值（包含**較新**版本）都直接改寫為 2，不會拒絕；且讀取路徑（`EnumerateEventsByTimeRange`、`LoadEventsPage`、`CountEventsByTimeRange`）都會先呼叫 `EnsureSchema`，也就是**開啟檔案時可能修改檔案**（建立 meta 表／索引、補欄位、改寫版本）。
+- **Snapshot bundle**：`manifest.json` 記錄 `toolVersion`，但沒有 bundle 格式版本欄位；`SnapshotImporter` 與 `CollectionTrustReport` 只能依欄位存在與否推斷。
+
+**影響**：較新版本工具產生的 SQLite 或 bundle 若被舊版開啟，可能被靜默誤讀或改寫；對送交他人的 SQLite 檔，開啟即修改也不符合「唯讀檢視」的預期。
+
+**建議**：
+1. SQLite 遇到較新 `schema_version` 時拒絕並提示（比照 `SessionPersistence`）；遷移改為明確動作或另存新檔，檢視時以唯讀開啟。
+2. `manifest.json` 加入格式版本（例如 `bundleFormatVersion`），由匯入與 trust 檢查；遇較新版本提示更新工具。
+3. 加入 golden sample 測試，版本 bump 時必跑。
+
+---
+
+## 8. Case repository intake 伺服器（新增）
+
+**現狀**：`HttpListenerBundleIntakeServer` 為最小化的 operator 自行執行服務：bearer token 以常數時間比對（`IntakeAuth`），但**無內建 TLS**（未經反向代理時 token 以明文傳輸）、**無上傳大小／速率限制**。目前由 `docs\CaseRepositoryIntake說明.md` 要求部署在可信 LAN 或 TLS 反向代理之後。另外，兩個**不同行程**同時發布**同一** `collectionId` 到共享檔案系統時沒有跨行程鎖（`KeyedAsyncLock` 僅限行程內；因 `collectionId` 為 GUID，實務上幾乎不會發生）。
+
+**建議**：見「中長期排程」優先 3。
+
+**參考**：`ARCHITECTURE.md` §9；`docs\RELEASE_NOTES_1.3.0.md`「Honest bounds」。
+
+---
+
+## 9. ESE page size 為行程全域設定（新增）
+
+**現狀**：ManagedEsent／`esent.dll` 的 database page size 是行程全域參數。`EseDatabaseReader` 開啟過某個 page size 的資料庫（例如 SRUM 的 `SRUDB.dat`）後，同一行程無法再開啟不同 page size 的資料庫（例如 BITS 的 `qmgr.db`），目前以明確警告呈現，使用者需重啟程式。
+
+**可選方向**：將 ESE 讀取移到獨立子行程（每個 page size 一個），或在 Agent 中依序以子行程處理。成本中等，待有實際需求（同一次分析需同時載入 SRUM 與 BITS）再做。
+
+**參考**：`docs\LIMITATIONS.md` §24。
+
+---
+
+## 10. Obsolete API（新增）
+
+**現狀**：`ActivityEvent`（`EventType`、`LegacyEvidence`、`ProcessKey`、`NetworkKey`）、`IActivityIndex`（`GetEventsByNetwork`、`GetEventsByType`、`GetEventsByProperty`）與 `KeyGenerator.GenerateNetworkKey` 仍以 `[Obsolete]` 保留。正式程式碼已不再呼叫，僅 `SnapshotActivityIndex` 為實作介面而保留（`#pragma warning disable CS0618`），以及 `KeyGeneratorTests` 中的相容性測試。
+
+**建議**：確認舊 snapshot（`timeline.json`）反序列化不依賴這些欄位後，於下一個 major 版本移除。
+
+---
+
+## 已完成項目（保留紀錄）
+
+- **ShellExecute／`Process.Start` hardening**：`WinDFIR.UI.Services.ShellLaunchHelper` 為唯一入口 — Settings 說明連結走 `TryOpenRegistryHelpLink`（僅應用程式目錄內既有檔案或 `http`／`https`），Process 檢視「開啟目錄」走 `TryRevealPathInExplorer`（僅已存在的本機檔案或資料夾）；失敗時 `Debug.WriteLine` + `MessageBox`。新增呼叫處請改走此 helper。
+- **Registry Live 收斂**：見 §1。
+- **`KeyGenerator` 舊 API 測試**：已降級為相容性測試，並補上主路徑與 Registry 回歸測試。
+
+---
+
+**文件更新**：2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
