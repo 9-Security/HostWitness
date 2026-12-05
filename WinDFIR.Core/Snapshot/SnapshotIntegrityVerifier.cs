@@ -161,27 +161,7 @@ public static class SnapshotIntegrityVerifier
         return Convert.ToHexString(hashBytes).ToLowerInvariant();
     }
 
-    private static string? ResolveSnapshotDirectory(string folderPath)
-    {
-        var directory = Path.GetFullPath(folderPath);
-        if (File.Exists(Path.Combine(directory, "timeline.json")))
-            return directory;
-
-        try
-        {
-            foreach (var subDirectory in Directory.GetDirectories(directory, "snapshot_*").OrderBy(s => s, StringComparer.OrdinalIgnoreCase))
-            {
-                if (File.Exists(Path.Combine(subDirectory, "timeline.json")))
-                    return subDirectory;
-            }
-        }
-        catch
-        {
-            return null;
-        }
-
-        return null;
-    }
+    private static string? ResolveSnapshotDirectory(string folderPath) => SnapshotBundleLocator.Resolve(folderPath);
 
     private static string NormalizeRelativePath(string snapshotDirectory, string fullPath)
     {

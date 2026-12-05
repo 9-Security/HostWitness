@@ -45,7 +45,11 @@ public static class SnapshotFormat
     public static string Current { get; } =
         CurrentMajor.ToString(CultureInfo.InvariantCulture) + "." + CurrentMinor.ToString(CultureInfo.InvariantCulture);
 
-    private static readonly Regex VersionPattern = new(@"^(\d{1,9})(?:\.(\d{1,9}))?$", RegexOptions.CultureInvariant);
+    // [0-9], not \d: \d matches any Unicode digit (e.g. Arabic-Indic), which int parsing rejects.
+    private static readonly Regex VersionPattern = new(@"^([0-9]{1,9})(?:\.([0-9]{1,9}))?$", RegexOptions.CultureInvariant);
+
+    /// <summary>Longest raw value echoed into messages; the value comes from an untrusted manifest.</summary>
+    private const int MaxEchoedLength = 40;
 
     /// <summary>Classifies a raw <c>snapshotFormat</c> value (null or blank = unversioned).</summary>
     public static SnapshotFormatCheck Classify(string? rawValue)
@@ -57,8 +61,14 @@ public static class SnapshotFormat
         if (!match.Success)
             return new SnapshotFormatCheck(SnapshotFormatCompatibility.Unsupported, rawValue);
 
-        var major = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-        var minor = match.Groups[2].Success ? int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture) : 0;
+        if (!int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var major))
+            return new SnapshotFormatCheck(SnapshotFormatCompatibility.Unsupported, rawValue);
+        var minor = 0;
+        if (match.Groups[2].Success
+            && !int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out minor))
+        {
+            return new SnapshotFormatCheck(SnapshotFormatCompatibility.Unsupported, rawValue);
+        }
 
         if (major != CurrentMajor)
             return new SnapshotFormatCheck(SnapshotFormatCompatibility.Unsupported, rawValue);
@@ -75,15 +85,14 @@ public static class SnapshotFormat
     /// </summary>
     public static SnapshotFormatCheck CheckBundle(string snapshotDirectory)
     {
-        var manifestPath = Path.Combine(snapshotDirectory, "manifest.json");
+        var manifestPath = Path.Combine(snapshotDirectory, SnapshotBundleLocator.ManifestFileName);
         if (!File.Exists(manifestPath))
             return new SnapshotFormatCheck(SnapshotFormatCompatibility.Unversioned, null);
 
         JsonDocument doc;
         try
         {
-            using var stream = File.OpenRead(manifestPath);
-            doc = JsonDocument.Parse(stream);
+            doc = JsonDocument.Parse(SnapshotBundleLocator.ReadManifestText(manifestPath));
         }
         catch (JsonException)
         {
@@ -113,7 +122,15 @@ public static class SnapshotFormat
             return;
 
         throw new NotSupportedException(
-            $"Snapshot format '{check.RawValue}' is not supported by this build of HostWitness " +
+            $"Snapshot format '{DescribeForMessage(check.RawValue)}' is not supported by this build of HostWitness " +
             $"(supports {CurrentMajor}.x). Open this bundle with a compatible version of HostWitness.");
+    }
+
+    /// <summary>Bounds an untrusted raw value before it is echoed into a message, log or dialog.</summary>
+    public static string DescribeForMessage(string? rawValue)
+    {
+        if (rawValue is null)
+            return string.Empty;
+        return rawValue.Length <= MaxEchoedLength ? rawValue : rawValue[..MaxEchoedLength] + "…";
     }
 }

@@ -96,32 +96,8 @@ public static class SnapshotImporter
 
     private static string? ResolveTimelinePath(string folderPath)
     {
-        var dir = Path.GetFullPath(folderPath);
-        var direct = Path.Combine(dir, "timeline.json");
-        if (File.Exists(direct))
-            return direct;
-
-        try
-        {
-            string? chosen = null;
-            foreach (var sub in Directory.EnumerateDirectories(dir, "snapshot_*"))
-            {
-                var inSub = Path.Combine(sub, "timeline.json");
-                if (!File.Exists(inSub))
-                    continue;
-                if (chosen == null || string.Compare(sub, chosen, StringComparison.OrdinalIgnoreCase) < 0)
-                    chosen = sub;
-            }
-
-            if (chosen != null)
-                return Path.Combine(chosen, "timeline.json");
-        }
-        catch
-        {
-            // ignore
-        }
-
-        return null;
+        var bundleDirectory = SnapshotBundleLocator.Resolve(folderPath);
+        return bundleDirectory is null ? null : Path.Combine(bundleDirectory, SnapshotBundleLocator.TimelineFileName);
     }
 
     private static bool TryParseEvent(JsonElement ev, EvidencePaths? evidencePaths, out ActivityEvent activityEvent)

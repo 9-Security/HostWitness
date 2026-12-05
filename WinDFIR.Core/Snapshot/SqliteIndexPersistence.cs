@@ -10,19 +10,21 @@ namespace WinDFIR.Core.Snapshot;
 /// Export and load activity index to/from SQLite for offline query and persistence.
 /// </summary>
 /// <remarks>
-/// Read paths never modify the database: it is opened read-only, no migration is run, and a database
-/// written by a newer schema version is refused rather than reinterpreted. A legacy (v1) export without
-/// the <c>category</c> column is read as-is, with category filtering done in memory.
+/// Read paths never modify the database or create files beside it: <see cref="SqliteExportSource"/> opens it
+/// read-only and unpooled (reading a WAL-mode database from a private temp copy), no migration is run, a
+/// database written by a newer schema version is refused rather than reinterpreted, and an events table
+/// that does not look like an export (generated columns, missing columns, virtual table) is rejected. A
+/// legacy (v1) export without the <c>category</c> column is read as-is, with category filtering done in memory.
 /// </remarks>
 public static class SqliteIndexPersistence
 {
-    private const string TableName = "events";
-    private const string MetaTableName = "meta";
+    internal const string TableName = "events";
+    internal const string MetaTableName = "meta";
     private const string ColId = "id";
-    private const string ColTimestamp = "timestamp";
-    private const string ColCategory = "category";
-    private const string ColData = "data";
-    private const string SchemaVersionKey = "schema_version";
+    internal const string ColTimestamp = "timestamp";
+    internal const string ColCategory = "category";
+    internal const string ColData = "data";
+    internal const string SchemaVersionKey = "schema_version";
 
     /// <summary>Schema version written by <see cref="Export"/> and the newest version this build can read.</summary>
     public const int CurrentSchemaVersion = 2;
@@ -89,6 +91,7 @@ public static class SqliteIndexPersistence
     /// missing or is not a HostWitness export.
     /// </summary>
     /// <exception cref="NotSupportedException">The database was written by a newer, unsupported schema version.</exception>
+    /// <exception cref="InvalidDataException">The events table does not have the layout of a HostWitness export.</exception>
     public static List<ActivityEvent> LoadEvents(string dbPath)
     {
         return LoadEventsByTimeRange(dbPath, DateTime.MinValue, DateTime.MaxValue, category: null);
@@ -96,6 +99,7 @@ public static class SqliteIndexPersistence
 
     /// <summary>Loads events from SQLite filtered by category (full time range).</summary>
     /// <exception cref="NotSupportedException">The database was written by a newer, unsupported schema version.</exception>
+    /// <exception cref="InvalidDataException">The events table does not have the layout of a HostWitness export.</exception>
     public static List<ActivityEvent> LoadEventsByCategory(string dbPath, string category)
     {
         return LoadEventsByTimeRange(dbPath, DateTime.MinValue, DateTime.MaxValue, category);
@@ -103,6 +107,7 @@ public static class SqliteIndexPersistence
 
     /// <summary>Loads events from SQLite within the given time range (inclusive). Optional category filter.</summary>
     /// <exception cref="NotSupportedException">The database was written by a newer, unsupported schema version.</exception>
+    /// <exception cref="InvalidDataException">The events table does not have the layout of a HostWitness export.</exception>
     public static List<ActivityEvent> LoadEventsByTimeRange(string dbPath, DateTime startUtc, DateTime endUtc, string? category = null)
     {
         return EnumerateEventsByTimeRange(dbPath, startUtc, endUtc, category).ToList();
@@ -110,21 +115,35 @@ public static class SqliteIndexPersistence
 
     /// <summary>
     /// Streams events from SQLite within the given time range (inclusive). Optional category filter.
-    /// Use this for large databases to avoid one-shot allocations.
+    /// Use this for large databases to avoid one-shot allocations; it reads everything over one connection.
     /// IMPORTANT: the returned sequence owns an open SQLite connection/reader. Enumerate it fully (e.g.
     /// <c>foreach</c> or <c>ToList()</c>) or dispose the enumerator; abandoning it mid-stream leaks the
-    /// connection and keeps a file lock on the database.
+    /// connection (and any temporary working copy) until finalization.
     /// </summary>
     /// <exception cref="NotSupportedException">The database was written by a newer, unsupported schema version (thrown on enumeration).</exception>
+    /// <exception cref="InvalidDataException">The events table does not have the layout of a HostWitness export (thrown on enumeration).</exception>
     public static IEnumerable<ActivityEvent> EnumerateEventsByTimeRange(string dbPath, DateTime startUtc, DateTime endUtc, string? category = null)
     {
-        return ReadEvents(dbPath, startUtc, endUtc, category, offset: 0, limit: null);
+        using var source = SqliteExportSource.Open(dbPath);
+        if (source is null)
+            yield break;
+
+        foreach (var ev in ReadEvents(source, startUtc, endUtc, category, offset: 0, limit: null))
+            yield return ev;
     }
 
     /// <summary>
-    /// Loads a single page from SQLite (ordered by timestamp asc). Useful for progressive loading.
+    /// Loads a single page from SQLite (ordered by timestamp asc).
     /// </summary>
+    /// <remarks>
+    /// <paramref name="offset"/> and <paramref name="limit"/> count stored rows, and rows whose JSON cannot be
+    /// parsed are dropped, so a page can hold fewer than <paramref name="limit"/> events before the end is
+    /// reached. Do not advance the offset by the number of events returned; to read a whole database use
+    /// <see cref="EnumerateEventsByTimeRange"/> instead. (For a legacy v1 database with a category filter the
+    /// offset counts matching events.)
+    /// </remarks>
     /// <exception cref="NotSupportedException">The database was written by a newer, unsupported schema version.</exception>
+    /// <exception cref="InvalidDataException">The events table does not have the layout of a HostWitness export.</exception>
     public static List<ActivityEvent> LoadEventsPage(
         string dbPath,
         DateTime startUtc,
@@ -136,48 +155,50 @@ public static class SqliteIndexPersistence
         if (limit <= 0 || offset < 0)
             return new List<ActivityEvent>();
 
-        return ReadEvents(dbPath, startUtc, endUtc, category, offset, limit).ToList();
+        using var source = SqliteExportSource.Open(dbPath);
+        if (source is null)
+            return new List<ActivityEvent>();
+
+        return ReadEvents(source, startUtc, endUtc, category, offset, limit).ToList();
     }
 
     /// <exception cref="NotSupportedException">The database was written by a newer, unsupported schema version.</exception>
+    /// <exception cref="InvalidDataException">The events table does not have the layout of a HostWitness export.</exception>
     public static int CountEventsByTimeRange(string dbPath, DateTime startUtc, DateTime endUtc, string? category = null)
     {
         var filter = NormalizeCategoryFilter(category);
 
-        using (var conn = OpenForRead(dbPath, out var hasCategoryColumn))
-        {
-            if (conn is null)
-                return 0;
-
-            if (filter is null || hasCategoryColumn)
-            {
-                var sql = $"SELECT COUNT(1) FROM [{TableName}] WHERE [{ColTimestamp}] >= @start AND [{ColTimestamp}] <= @end";
-                if (filter is not null)
-                    sql += $" AND [{ColCategory}] = @category";
-
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = sql;
-                cmd.Parameters.AddWithValue("@start", startUtc.ToString("O"));
-                cmd.Parameters.AddWithValue("@end", endUtc.ToString("O"));
-                if (filter is not null)
-                    cmd.Parameters.AddWithValue("@category", filter);
-                return Convert.ToInt32(cmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
-            }
-        }
+        using var source = SqliteExportSource.Open(dbPath);
+        if (source is null)
+            return 0;
 
         // Legacy v1 database without a category column: the category is only inside the JSON payload.
-        return ReadEvents(dbPath, startUtc, endUtc, filter, offset: 0, limit: null).Count();
+        if (filter is not null && !source.HasCategoryColumn)
+            return ReadEvents(source, startUtc, endUtc, filter, offset: 0, limit: null).Count();
+
+        var sql = $"SELECT COUNT(1) FROM [{TableName}] WHERE [{ColTimestamp}] >= @start AND [{ColTimestamp}] <= @end AND typeof([{ColData}]) = 'text'";
+        if (filter is not null)
+            sql += $" AND [{ColCategory}] = @category";
+
+        using var cmd = source.Connection.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("@start", startUtc.ToString("O"));
+        cmd.Parameters.AddWithValue("@end", endUtc.ToString("O"));
+        if (filter is not null)
+            cmd.Parameters.AddWithValue("@category", filter);
+        return Convert.ToInt32(cmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
     }
 
     private static string? NormalizeCategoryFilter(string? category) =>
         string.IsNullOrWhiteSpace(category) ? null : category.Trim();
 
     /// <summary>
-    /// Shared read path. Category filtering and paging run in SQL when the database has a category column;
-    /// for a legacy v1 database both run in memory over the parsed events.
+    /// Shared query over an open source. Only rows whose <c>data</c> is text are read (NULL or non-text rows
+    /// are skipped, not fatal). Category filtering and paging run in SQL when the database has a category
+    /// column; for a legacy v1 database both run in memory over the parsed events.
     /// </summary>
     private static IEnumerable<ActivityEvent> ReadEvents(
-        string dbPath,
+        SqliteExportSource source,
         DateTime startUtc,
         DateTime endUtc,
         string? category,
@@ -185,27 +206,22 @@ public static class SqliteIndexPersistence
         int? limit)
     {
         var filter = NormalizeCategoryFilter(category);
-
-        using var conn = OpenForRead(dbPath, out var hasCategoryColumn);
-        if (conn is null)
-            yield break;
-
-        var filterInMemory = filter is not null && !hasCategoryColumn;
+        var filterInMemory = filter is not null && !source.HasCategoryColumn;
         var pageInSql = limit.HasValue && !filterInMemory;
 
         var sql = new StringBuilder(
-            $"SELECT [{ColData}] FROM [{TableName}] WHERE [{ColTimestamp}] >= @start AND [{ColTimestamp}] <= @end");
-        if (filter is not null && hasCategoryColumn)
+            $"SELECT [{ColData}] FROM [{TableName}] WHERE [{ColTimestamp}] >= @start AND [{ColTimestamp}] <= @end AND typeof([{ColData}]) = 'text'");
+        if (filter is not null && source.HasCategoryColumn)
             sql.Append($" AND [{ColCategory}] = @category");
         sql.Append($" ORDER BY [{ColTimestamp}]");
         if (pageInSql)
             sql.Append(" LIMIT @limit OFFSET @offset");
 
-        using var cmd = conn.CreateCommand();
+        using var cmd = source.Connection.CreateCommand();
         cmd.CommandText = sql.ToString();
         cmd.Parameters.AddWithValue("@start", startUtc.ToString("O"));
         cmd.Parameters.AddWithValue("@end", endUtc.ToString("O"));
-        if (filter is not null && hasCategoryColumn)
+        if (filter is not null && source.HasCategoryColumn)
             cmd.Parameters.AddWithValue("@category", filter);
         if (pageInSql)
         {
@@ -218,6 +234,9 @@ public static class SqliteIndexPersistence
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
+            if (reader.IsDBNull(0))
+                continue;
+
             var ev = SnapshotImporter.ParseEventFromJson(reader.GetString(0));
             if (ev is null)
                 continue;
@@ -237,59 +256,6 @@ public static class SqliteIndexPersistence
 
             taken++;
             yield return ev;
-        }
-    }
-
-    /// <summary>
-    /// Opens the database read-only and validates its schema. Returns null when the file is missing or has
-    /// no events table (not a HostWitness export); nothing is ever created or migrated in the file.
-    /// </summary>
-    /// <exception cref="NotSupportedException">The schema version is newer than <see cref="CurrentSchemaVersion"/> or unrecognized.</exception>
-    private static SqliteConnection? OpenForRead(string dbPath, out bool hasCategoryColumn)
-    {
-        hasCategoryColumn = false;
-        if (!File.Exists(dbPath))
-            return null;
-
-        var conn = new SqliteConnection(BuildConnectionString(dbPath, SqliteOpenMode.ReadOnly));
-        try
-        {
-            conn.Open();
-            if (!TableExists(conn, TableName))
-            {
-                conn.Dispose();
-                return null;
-            }
-
-            EnsureSupportedSchemaVersion(ReadMeta(conn, SchemaVersionKey), dbPath);
-            hasCategoryColumn = HasColumn(conn, TableName, ColCategory);
-            return conn;
-        }
-        catch
-        {
-            conn.Dispose();
-            throw;
-        }
-    }
-
-    private static void EnsureSupportedSchemaVersion(string? rawVersion, string dbPath)
-    {
-        // A missing version means a legacy export written before the meta table existed.
-        if (string.IsNullOrWhiteSpace(rawVersion))
-            return;
-
-        if (!int.TryParse(rawVersion.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var version))
-        {
-            throw new NotSupportedException(
-                $"SQLite database '{Path.GetFileName(dbPath)}' has an unrecognized schema version '{rawVersion}'. " +
-                "It was not created by a compatible version of HostWitness.");
-        }
-
-        if (version > CurrentSchemaVersion)
-        {
-            throw new NotSupportedException(
-                $"SQLite database '{Path.GetFileName(dbPath)}' uses schema version {version}, which is newer than " +
-                $"this build of HostWitness supports (up to {CurrentSchemaVersion}). Open it with a newer version of HostWitness.");
         }
     }
 
@@ -322,40 +288,6 @@ public static class SqliteIndexPersistence
         return batch.Count;
     }
 
-    private static bool HasColumn(SqliteConnection conn, string tableName, string columnName)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"PRAGMA table_info([{tableName}])";
-        using var reader = cmd.ExecuteReader();
-        while (reader.Read())
-        {
-            // PRAGMA table_info columns: cid, name, type, notnull, dflt_value, pk
-            var name = reader.GetString(1);
-            if (string.Equals(name, columnName, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-
-        return false;
-    }
-
-    private static bool TableExists(SqliteConnection conn, string tableName)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(1) FROM sqlite_master WHERE type='table' AND name=@name";
-        cmd.Parameters.AddWithValue("@name", tableName);
-        return Convert.ToInt32(cmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture) > 0;
-    }
-
-    private static string? ReadMeta(SqliteConnection conn, string key)
-    {
-        if (!TableExists(conn, MetaTableName))
-            return null;
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT [value] FROM [{MetaTableName}] WHERE [key]=@key LIMIT 1";
-        cmd.Parameters.AddWithValue("@key", key);
-        var value = cmd.ExecuteScalar();
-        return value is null or DBNull ? null : Convert.ToString(value, CultureInfo.InvariantCulture);
-    }
 
     private static void UpsertMeta(SqliteConnection conn, string key, string value)
     {

@@ -2584,6 +2584,10 @@ public partial class MainWindow : Window
 
                 return;
 
+            // Resolve the bundle once so the integrity check, the import and the trust assessment all
+            // inspect the same directory (a parent folder's manifest must not vouch for a child bundle).
+            folderPath = SnapshotBundleLocator.Resolve(folderPath) ?? folderPath;
+
             Mouse.OverrideCursor = Cursors.Wait;
 
             var integrityResult = await SnapshotIntegrityVerifier.VerifyFolderAsync(folderPath);
@@ -2608,6 +2612,10 @@ public partial class MainWindow : Window
 
             }
 
+            // Assess before committing any UI state, so a failure cannot leave a loaded timeline without
+            // its trust report.
+            var trustReport = CollectionTrustAssessor.AssessFolder(folderPath, integrityResult.Status);
+
             _snapshotIndex = index;
 
             _snapshotPath = folderPath;
@@ -2616,7 +2624,7 @@ public partial class MainWindow : Window
 
             CloseSnapshotMenuItem.Visibility = Visibility.Visible;
 
-            _lastTrustReport = CollectionTrustAssessor.AssessFolder(folderPath, integrityResult.Status);
+            _lastTrustReport = trustReport;
             CollectionTrustMenuItem.Visibility = Visibility.Visible;
 
             _mainViewModel.SelectedDynamicTabIndex = 0;
@@ -2773,47 +2781,9 @@ public partial class MainWindow : Window
 
             var dbPath = dialog.FileName;
 
-            var events = await Task.Run(() =>
-
-            {
-
-                var all = new List<ActivityEvent>();
-
-                const int pageSize = 20_000;
-
-                var offset = 0;
-
-                while (true)
-
-                {
-
-                    var page = SqliteIndexPersistence.LoadEventsPage(
-
-                        dbPath,
-
-                        DateTime.MinValue,
-
-                        DateTime.MaxValue,
-
-                        offset,
-
-                        pageSize);
-
-                    if (page.Count == 0)
-
-                        break;
-
-                    all.AddRange(page);
-
-                    offset += page.Count;
-
-                }
-
-
-
-                return all;
-
-            });
+            // One connection for the whole read. Paging by LoadEventsPage and advancing by the number of
+            // events returned duplicated or skipped events when some rows failed to parse.
+            var events = await Task.Run(() => SqliteIndexPersistence.LoadEvents(dbPath));
 
             if (events.Count == 0)
 

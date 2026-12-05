@@ -175,6 +175,8 @@ Export and session save are capped at 500,000 events per run. Export **fails** r
 
 ### 8.2 Opening and reviewing
 
+`SnapshotBundleLocator` decides which directory a selected folder refers to (the folder itself if it holds `timeline.json`, otherwise the first `snapshot_*` child that does). The UI resolves it once and passes that directory to the verifier, importer and trust assessor, and each of them also uses the same rule internally, so a parent folder's manifest can never be assessed for a child bundle's timeline. Manifest text is always read through `SnapshotBundleLocator.ReadManifestText`, so the format check and the trust report decode it identically.
+
 - `SnapshotIntegrityVerifier` checks `hashes.txt` in both directions (every listed file matches, and no undeclared files exist). The UI warns before loading an unverified or failed bundle.
 - `SnapshotImporter` loads `timeline.json` into a `SnapshotActivityIndex` and confines evidence references to the bundle's own `raw/` directory. It first checks `snapshotFormat` through `SnapshotFormat` and refuses a different major version or a value that is not a `major.minor` version; a newer minor of the same major and an unversioned (older) bundle still load.
 - `CollectionTrustReport` reads only the manifest and produces a red/amber/green assessment per dimension (integrity, completeness, snapshot format, truncation, ETW drops, UI drops, artifact copies, VSS source, preflight, privilege, registry mode); missing fields are `UNKNOWN` and treated as caution. The UI shows it in the Collection Trust window.
@@ -182,7 +184,7 @@ Export and session save are capped at 500,000 events per run. Export **fails** r
 
 ### 8.3 Other persistence
 
-- `SqliteIndexPersistence` exports an index to SQLite (batched inserts in one transaction) and loads it back in pages for offline query.
+- `SqliteIndexPersistence` exports an index to SQLite (batched inserts in one transaction) and loads it back for offline query. Reads go through `SqliteExportSource`, which treats the file as untrusted evidence: unpooled read-only connections; a WAL-mode database (or one with a `-wal` beside it) is read from a private temp copy so no sidecar files appear next to the evidence; the `events` table must be an ordinary table with the expected columns and no generated columns; every string/blob is capped at 16 MB; newer or unrecognized `schema_version` values are refused; NULL, non-text and unparseable rows are skipped.
 - `SessionPersistence` saves and restores the live index to `%AppData%\HostWitness\last_session` (`meta.json` + `timeline.json`); restore is still bounded by `Index.MaxEvents`.
 - `VssSnapshotService` creates shadow copies through WMI, with admin/service pre-checks, mapped error codes, per-volume partial success and `HasSnapshotForPath` to tell VSS paths from live ones.
 
@@ -247,4 +249,4 @@ Details and priorities: [TECH_DEBT.md](TECH_DEBT.md).
 
 ---
 
-*Document last updated: 2026-12-05 (§8 `snapshotFormat` versioning rule and import check); 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*
+*Document last updated: 2026-12-05 (§8.2 `SnapshotBundleLocator`; §8.3 `SqliteExportSource` hardening after security review); 2026-12-05 (§8 `snapshotFormat` versioning rule and import check); 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*

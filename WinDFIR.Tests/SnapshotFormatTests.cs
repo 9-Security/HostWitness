@@ -24,6 +24,8 @@ public class SnapshotFormatTests
     [InlineData("1.0.1", SnapshotFormatCompatibility.Unsupported)]
     [InlineData("v1", SnapshotFormatCompatibility.Unsupported)]
     [InlineData("99999999999", SnapshotFormatCompatibility.Unsupported)]
+    [InlineData("١.٠", SnapshotFormatCompatibility.Unsupported)]   // Arabic-Indic "1.0"
+    [InlineData("１.0", SnapshotFormatCompatibility.Unsupported)]         // full-width "1"
     public void Classify_MapsValuesToCompatibility(string? raw, SnapshotFormatCompatibility expected)
     {
         Assert.Equal(expected, SnapshotFormat.Classify(raw).Compatibility);
@@ -86,6 +88,68 @@ public class SnapshotFormatTests
             File.WriteAllText(Path.Combine(snapshotDir, "manifest.json"), """{ "snapshotFormat": "2.0" }""");
 
             Assert.Throws<NotSupportedException>(() => SnapshotImporter.LoadFromFolder(parent));
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Importer_ReadsUtf16Manifest_TheSameWayAsTheTrustReport()
+    {
+        var dir = CreateBundle(null);
+        try
+        {
+            // UTF-16 (with BOM) used to be invisible to the format check but readable by the trust report.
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), """{ "snapshotFormat": "2.0" }""", System.Text.Encoding.Unicode);
+            Assert.Throws<NotSupportedException>(() => SnapshotImporter.LoadFromFolder(dir));
+
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), "{ \"snapshotFormat\": \"١.٠\" }", System.Text.Encoding.Unicode);
+            Assert.Throws<NotSupportedException>(() => SnapshotImporter.LoadFromFolder(dir));
+            var report = CollectionTrustAssessor.AssessFolder(dir);
+            Assert.Equal(CollectionTrustLevel.Red, Assert.Single(report.Signals, s => s.Name == "Snapshot format").Level);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void UnsupportedFormat_MessageIsBounded()
+    {
+        var dir = CreateBundle(null);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), "{ \"snapshotFormat\": \"" + new string('x', 200_000) + "\" }");
+            var ex = Assert.Throws<NotSupportedException>(() => SnapshotImporter.LoadFromFolder(dir));
+            Assert.True(ex.Message.Length < 400, $"message length {ex.Message.Length}");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TrustReport_AssessesTheBundleTheImporterLoads_NotAParentManifest()
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "HostWitness_FormatMismatch_" + Guid.NewGuid().ToString("N")[..8]);
+        var child = Path.Combine(parent, "snapshot_20260101_000000");
+        Directory.CreateDirectory(child);
+        try
+        {
+            File.WriteAllText(Path.Combine(parent, "manifest.json"), """{ "snapshotFormat": "1.0", "complete": true }""");
+            File.WriteAllText(Path.Combine(child, "timeline.json"), OneEventTimeline);
+            File.WriteAllText(Path.Combine(child, "manifest.json"), """{ "snapshotFormat": "1.7", "complete": false }""");
+
+            Assert.Equal(child, SnapshotBundleLocator.Resolve(parent));
+            var report = CollectionTrustAssessor.AssessFolder(parent);
+
+            Assert.Equal(child, report.SnapshotDirectory);
+            Assert.Equal(CollectionTrustLevel.Red, Assert.Single(report.Signals, s => s.Name == "Bundle completeness").Level);
+            Assert.Equal(CollectionTrustLevel.Amber, Assert.Single(report.Signals, s => s.Name == "Snapshot format").Level);
         }
         finally
         {

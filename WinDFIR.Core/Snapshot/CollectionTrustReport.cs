@@ -91,7 +91,7 @@ public static class CollectionTrustAssessor
         string manifestJson;
         try
         {
-            manifestJson = File.ReadAllText(manifestPath);
+            manifestJson = SnapshotBundleLocator.ReadManifestText(manifestPath);
         }
         catch (Exception)
         {
@@ -204,7 +204,7 @@ public static class CollectionTrustAssessor
             SnapshotFormatCompatibility.Unversioned =>
                 Unknown(name, "No snapshotFormat in the manifest; bundle may predate format versioning."),
             _ =>
-                Red(name, $"Format {Truncate(check.RawValue ?? string.Empty, 40)} is not supported by this build " +
+                Red(name, $"Format {SnapshotFormat.DescribeForMessage(check.RawValue)} is not supported by this build " +
                           $"(supports {SnapshotFormat.CurrentMajor}.x); this assessment may misread the manifest.")
         };
     }
@@ -478,15 +478,23 @@ public static class CollectionTrustAssessor
         if (string.IsNullOrWhiteSpace(folderPath))
             return null;
 
+        // Same rule as the importer and integrity verifier, so the assessed manifest belongs to the bundle
+        // whose timeline is actually loaded.
+        var bundleDirectory = SnapshotBundleLocator.Resolve(folderPath);
+        if (bundleDirectory is not null)
+            return bundleDirectory;
+
+        // No loadable bundle anywhere (no timeline.json): still assess a bare manifest, since nothing else
+        // will be loaded from this folder that it could contradict.
         var directory = Path.GetFullPath(folderPath);
-        if (File.Exists(Path.Combine(directory, "manifest.json")) || File.Exists(Path.Combine(directory, "timeline.json")))
+        if (File.Exists(Path.Combine(directory, "manifest.json")))
             return directory;
 
         try
         {
             foreach (var sub in Directory.GetDirectories(directory, "snapshot_*").OrderBy(s => s, StringComparer.OrdinalIgnoreCase))
             {
-                if (File.Exists(Path.Combine(sub, "manifest.json")) || File.Exists(Path.Combine(sub, "timeline.json")))
+                if (File.Exists(Path.Combine(sub, "manifest.json")))
                     return sub;
             }
         }

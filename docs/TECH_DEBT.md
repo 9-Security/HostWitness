@@ -198,8 +198,15 @@
 - **ShellExecute／`Process.Start` hardening**：`WinDFIR.UI.Services.ShellLaunchHelper` 為唯一入口 — Settings 說明連結走 `TryOpenRegistryHelpLink`（僅應用程式目錄內既有檔案或 `http`／`https`），Process 檢視「開啟目錄」走 `TryRevealPathInExplorer`（僅已存在的本機檔案或資料夾）；失敗時 `Debug.WriteLine` + `MessageBox`。新增呼叫處請改走此 helper。
 - **Registry Live 收斂**：見 §1。
 - **匯出格式版本治理**：SQLite 唯讀開啟並拒絕較新 `schema_version`；snapshot `snapshotFormat` 由 `SnapshotFormat` 強制檢查，見 §7。
+- **Security review（2026-12-05，範圍 `4fa4a23..ae382f5`）後續修正**：
+  1. `snapshotFormat` 只接受 ASCII 數字（`\d` 會匹配阿拉伯數字等 Unicode 數字並讓 `int.Parse` 丟例外）；格式檢查與 trust report 統一經 `SnapshotBundleLocator.ReadManifestText` 讀取 manifest（原本 UTF-16 manifest 只有其中一邊讀得懂）；UI 先完成 trust 評估再寫入狀態。
+  2. SQLite 讀取改由 `SqliteExportSource` 負責：連線不進 pool（不再長期鎖住證據檔）；WAL 模式或旁邊有 `-wal` 的資料庫改從私有暫存複本讀取，不會在證據旁建立 `-shm`／`-wal`。
+  3. 新增 `SnapshotBundleLocator`，importer／verifier／trust 共用同一個 bundle 解析規則，UI 只解析一次並傳給三者。
+  4. Open from SQLite 改為單一連線讀取全部（原本依回傳筆數推進 offset，遇到壞列會重複或漏讀）；`LoadEventsPage` 文件註明 offset 以儲存列計算。
+  5. 錯誤訊息中的不可信值截斷至 40 字元；拒絕含 generated column、缺必要欄位或 virtual table 的 `events`；單一字串／blob 上限 16 MB；NULL 與非文字列略過而非中斷載入。
+  - 已知但未變更：case repository 發布（`BundleLayout.ResolveBundleDirectory`）在父資料夾有多個 bundle 時選**最新**，開啟流程選**最舊**；UI 現在把已解析的 bundle 目錄傳給發布對話框，兩者在 UI 中一致，但直接對父資料夾呼叫時規則仍不同。
 - **`KeyGenerator` 舊 API 測試**：已降級為相容性測試，並補上主路徑與 Registry 回歸測試。
 
 ---
 
-**文件更新**：2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
