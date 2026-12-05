@@ -226,7 +226,9 @@ public class SnapshotExporterTests
             {
                 ManifestExtras = new Dictionary<string, object?>
                 {
-                    ["toolVersion"] = "1.0.1-test"
+                    ["toolVersion"] = "1.0.1-test",
+                    // A caller must not be able to override the format the exporter actually wrote.
+                    ["snapshotFormat"] = "9.9"
                 }
             };
             await exporter.ExportAsync(index, tempDir, options);
@@ -240,7 +242,7 @@ public class SnapshotExporterTests
             var root = doc.RootElement;
 
             Assert.True(root.TryGetProperty("collectionTime", out _));
-            Assert.True(root.TryGetProperty("snapshotFormat", out _));
+            Assert.Equal(SnapshotFormat.Current, root.GetProperty("snapshotFormat").GetString());
             Assert.True(root.TryGetProperty("toolVersion", out var toolVersionEl));
             Assert.Equal("1.0.1-test", toolVersionEl.GetString());
             var host = root.GetProperty("host");

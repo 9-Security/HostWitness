@@ -332,7 +332,6 @@ public class SnapshotExporter : ISnapshotExporter
                 ["machineSid"] = machineSid,
                 ["osVersion"] = Environment.OSVersion.ToString()
             },
-            ["snapshotFormat"] = "1.0",
             // Written into the working ".partial" dir; the bundle only receives this manifest once the
             // export reaches the atomic rename, so a present "complete": true is a reliable completeness marker.
             ["complete"] = true
@@ -343,6 +342,9 @@ public class SnapshotExporter : ISnapshotExporter
             foreach (var kv in manifestExtras)
                 manifest[kv.Key] = kv.Value;
         }
+
+        // Set after the extras so a caller cannot override the format this build actually wrote.
+        manifest[SnapshotFormat.ManifestKey] = SnapshotFormat.Current;
 
         var json = JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true });
         var manifestPath = Path.Combine(snapshotDir, "manifest.json");

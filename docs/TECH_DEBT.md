@@ -12,7 +12,7 @@
 | §4 Docking | ⏸ 以 Detach／Restore 滿足需求，未開工 |
 | §5 P/Invoke | ✅ `SafeRegistryHandle`、無 `DangerousGetHandle`，註解與文件連結已補 |
 | §6 `MainWindow.xaml.cs` 過大 | ❌ **新增**：約 4,600 行，為目前最大結構債 |
-| §7 匯出格式版本治理 | 🟡 SQLite 已修正（唯讀開啟、拒絕較新版本）；**manifest 仍無格式版本** |
+| §7 匯出格式版本治理 | ✅ SQLite 唯讀開啟並拒絕較新版本；snapshot `snapshotFormat` 已強制檢查（2026-12-05） |
 | §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
 | §10 Obsolete API | ⏸ 保留相容，待移除 |
@@ -22,29 +22,24 @@
 
 ## 中長期排程（優先順序 + 建議處理方式）
 
-排序原則：**風險**、**對 stable 邊界定義之影響**、**投資報酬**。先前的優先 1（Registry Live 產品決策）與優先 2（ShellExecute hardening）已完成，見 §1 與文末「已完成項目」。
+排序原則：**風險**、**對 stable 邊界定義之影響**、**投資報酬**。先前的 Registry Live 產品決策、ShellExecute hardening 與匯出格式版本治理（§7）已完成，見 §1、§7 與文末「已完成項目」。
 
 ### 優先 1 — 拆分 `MainWindow.xaml.cs`（§6）
 
 - **理由**：所有新功能（snapshot、publish、trust、cross-source、session）都持續堆進 code-behind，變更風險與測試難度隨之上升；`WinDFIR.Tests` 只能測 pure helper，無法測 MainWindow 的流程。
 - **建議處理方式**：**漸進抽出**，不全面重寫。依功能邊界逐一抽成 Core 服務或 ViewModel（例如 provider 生命週期／事件匯流、snapshot 開啟與匯出、publish、session），每抽一塊補上對應測試。**新功能一律不要再加進 MainWindow**。
 
-### 優先 2 — 匯出格式版本治理（§7）
-
-- **理由**：自 v1.3.0 起 snapshot bundle 透過 case repository 在多主機間交換，已實質成為「可交換格式」；SQLite 匯出亦可能被他機開啟。SQLite 已改為唯讀開啟並拒絕較新版本；snapshot bundle 仍缺版本拒絕規則，新舊版本混用時可能靜默誤讀。
-- **建議處理方式**：`manifest.json` 加入明確格式版本欄位，並由 `SnapshotImporter`／`CollectionTrustReport` 檢查（SQLite 部分已完成，見 §7）。
-
-### 優先 3 — Intake 伺服器 hardening（§8）
+### 優先 2 — Intake 伺服器 hardening（§8）
 
 - **理由**：屬安全面；目前靠文件要求「僅在可信 LAN 或 TLS 反向代理後執行」。
 - **建議處理方式**：加入可設定的單檔／總量上傳上限與請求速率限制；評估內建 HTTPS 綁定或於未設定 TLS 時啟動警告。變更須走 security review。
 
-### 優先 4 — Index 完整持久化（§3）
+### 優先 3 — Index 完整持久化（§3）
 
 - **理由**：產品能力升級，非 release 風險；需先回答 §3 決策框架。
 - **建議處理方式**：**先定目標再寫 code**；在未定案前不實作 canonical store 或大量 migration 邏輯。
 
-### 優先 5 — 完整 Docking UI（§4）
+### 優先 4 — 完整 Docking UI（§4）
 
 - **理由**：偏 UX／架構整潔；Detach／Restore 已滿足多視窗檢視。
 - **建議處理方式**：**僅在**現有多視窗模式被證明不足時再開工；維持 `ViewRegistryService` 邊界，先做小型 prototype，且應排在 §6 拆分之後。
@@ -90,7 +85,7 @@
 |------|------|----------|
 | `SessionPersistence`（`%AppData%\HostWitness\last_session`：`timeline.json` + `meta.json`） | 工作階段還原；關閉時自動儲存，另有 **File → Save session now** | `sessionSchemaVersion`（目前 1）；遇較新版本**拒絕載入**並提示，舊 meta 缺欄仍相容 |
 | `SqliteIndexPersistence` | 匯出 SQLite 供離線查詢；可分頁載回 UI（`LoadEventsPage` → `SnapshotActivityIndex`） | `schema_version`（目前 2）；讀取一律唯讀、不做 migration；遇較新或無法辨識的版本**拒絕載入**；舊 v1（無 `category` 欄位）照原樣讀取，見 §7 |
-| Snapshot bundle（`SnapshotExporter`／`SnapshotImporter`） | 證據交付與跨主機交換（case repository） | 僅記錄 `toolVersion`，**無格式版本**，見 §7 |
+| Snapshot bundle（`SnapshotExporter`／`SnapshotImporter`） | 證據交付與跨主機交換（case repository） | `manifest.json` 的 `snapshotFormat`（目前 `1.0`）；同 major 可載入，其他 major 或非版本值**拒絕載入**，見 §7 |
 
 三者都**不是**長期 canonical store。
 
@@ -122,7 +117,7 @@
 
 **現狀**：動態與靜態分頁皆支援「Detach to Window」與「Restore to Main Window」，分離後浮動視窗有獨立工具列。視圖與 Detach 狀態由 `ViewRegistryService` 持有，未來可替換為 Docking 實作。
 
-**可選方向**：完整 Docking（拖曳、停靠、儲存版面）需較大 UI 重構；目前以 Detach／Restore 滿足多視窗檢視。版面位置與分頁索引已由 `LayoutPersistence` 儲存／還原。規劃順序見「中長期排程」優先 5。
+**可選方向**：完整 Docking（拖曳、停靠、儲存版面）需較大 UI 重構；目前以 Detach／Restore 滿足多視窗檢視。版面位置與分頁索引已由 `LayoutPersistence` 儲存／還原。規劃順序見「中長期排程」優先 4。
 
 ---
 
@@ -154,13 +149,18 @@
 **現狀**
 
 - **SQLite**（`SqliteIndexPersistence`）：✅ **已修正（2026-12-05）**。原本讀取路徑會先呼叫 `EnsureSchema`，把任何不等於 2 的 `schema_version`（包含較新版本）改寫為 2，並在開啟時建立 meta 表／索引、補欄位，等於開啟即修改檔案。現在所有讀取路徑以 `Mode=ReadOnly` 開啟、不做任何 migration：較新或無法辨識的 `schema_version` 丟出 `NotSupportedException`（UI 顯示「Load failed」與原因）；舊 v1 檔（無 `category` 欄位）照原樣讀取，category 篩選與分頁改在記憶體中進行；沒有 `events` 表的非 HostWitness 資料庫回傳空結果且不建立任何表。測試：`SqliteIndexPersistenceSchemaTests`（以 SHA-256 驗證讀取前後檔案不變）。
-- **Snapshot bundle**：`manifest.json` 記錄 `toolVersion`，但沒有 bundle 格式版本欄位；`SnapshotImporter` 與 `CollectionTrustReport` 只能依欄位存在與否推斷。
+- **Snapshot bundle**：✅ **已修正（2026-12-05）**。`manifest.json` 其實早已寫入 `"snapshotFormat": "1.0"`（先前版本的本文件誤記為「沒有格式版本」），但沒有任何程式讀取或檢查它，且 `ManifestExtras` 可覆寫該值。現在由 `WinDFIR.Core.Snapshot.SnapshotFormat` 統一定義與檢查：
+  - **版本規則**：`major.minor`。向後相容、可忽略的新增（新的選填欄位或檔案）只升 **minor**；舊版讀取器會誤讀的變更（改名、移除、語意或版面改變）升 **major**。
+  - **匯出**：`SnapshotExporter` 在套用 `ManifestExtras` 之後才寫入 `snapshotFormat`，呼叫端無法覆寫。
+  - **匯入**：`SnapshotImporter.LoadFromFolder(Async)` 遇到不同 major、非 `major.minor` 字串或非字串值時丟出 `NotSupportedException`（UI 顯示「Failed to open snapshot」與原因）；同 major 的較新 minor 照常載入；沒有 `snapshotFormat`（或沒有 manifest）的舊 bundle 照常載入。
+  - **Collection Trust**：新增「Snapshot format」訊號 — 相同版本為綠；較新 minor 為黃（新欄位不會顯示或評估）；缺欄位為 UNKNOWN（黃）；不支援為紅。
+  - 測試：`SnapshotFormatTests`、`CollectionTrustAssessorTests`、`SnapshotExporterTests`。
 
-**影響（尚存部分）**：較新版本工具產生的 bundle 若被舊版開啟，可能被靜默誤讀。
+**尚存限制**：`SnapshotIntegrityVerifier` 與 case repository（`FileSystemArtifactSink`、intake）不檢查格式版本 — 它們只驗證雜湊與搬移檔案，不解讀內容，因此不需要；`SessionPersistence` 的 `last_session` 另有 `sessionSchemaVersion`。
 
 **建議**：
 1. ~~SQLite 遇到較新 `schema_version` 時拒絕並提示；檢視時以唯讀開啟~~ ✅ 已完成。
-2. `manifest.json` 加入格式版本（例如 `bundleFormatVersion`），由匯入與 trust 檢查；遇較新版本提示更新工具。
+2. ~~`manifest.json` 格式版本由匯入與 trust 檢查~~ ✅ 已完成（沿用既有的 `snapshotFormat` 欄位，不另加新欄位）。
 3. 加入 golden sample 測試，版本 bump 時必跑。
 
 ---
@@ -169,7 +169,7 @@
 
 **現狀**：`HttpListenerBundleIntakeServer` 為最小化的 operator 自行執行服務：bearer token 以常數時間比對（`IntakeAuth`），但**無內建 TLS**（未經反向代理時 token 以明文傳輸）、**無上傳大小／速率限制**。目前由 `docs\CaseRepositoryIntake說明.md` 要求部署在可信 LAN 或 TLS 反向代理之後。另外，兩個**不同行程**同時發布**同一** `collectionId` 到共享檔案系統時沒有跨行程鎖（`KeyedAsyncLock` 僅限行程內；因 `collectionId` 為 GUID，實務上幾乎不會發生）。
 
-**建議**：見「中長期排程」優先 3。
+**建議**：見「中長期排程」優先 2。
 
 **參考**：`ARCHITECTURE.md` §9；`docs\RELEASE_NOTES_1.3.0.md`「Honest bounds」。
 
@@ -197,8 +197,9 @@
 
 - **ShellExecute／`Process.Start` hardening**：`WinDFIR.UI.Services.ShellLaunchHelper` 為唯一入口 — Settings 說明連結走 `TryOpenRegistryHelpLink`（僅應用程式目錄內既有檔案或 `http`／`https`），Process 檢視「開啟目錄」走 `TryRevealPathInExplorer`（僅已存在的本機檔案或資料夾）；失敗時 `Debug.WriteLine` + `MessageBox`。新增呼叫處請改走此 helper。
 - **Registry Live 收斂**：見 §1。
+- **匯出格式版本治理**：SQLite 唯讀開啟並拒絕較新 `schema_version`；snapshot `snapshotFormat` 由 `SnapshotFormat` 強制檢查，見 §7。
 - **`KeyGenerator` 舊 API 測試**：已降級為相容性測試，並補上主路徑與 Registry 回歸測試。
 
 ---
 
-**文件更新**：2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）

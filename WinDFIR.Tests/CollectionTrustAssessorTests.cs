@@ -14,6 +14,7 @@ public class CollectionTrustAssessorTests
         const string manifest = """
         {
           "complete": true,
+          "snapshotFormat": "1.0",
           "toolVersion": "1.2.0",
           "collectionTime": "2026-06-06T00:00:00Z",
           "registryMode": "offline_only",
@@ -224,5 +225,20 @@ public class CollectionTrustAssessorTests
         {
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("""{ "complete": true, "snapshotFormat": "1.0" }""", CollectionTrustLevel.Green, false)]
+    [InlineData("""{ "complete": true, "snapshotFormat": "1.7" }""", CollectionTrustLevel.Amber, false)]
+    [InlineData("""{ "complete": true }""", CollectionTrustLevel.Amber, true)]
+    [InlineData("""{ "complete": true, "snapshotFormat": "2.0" }""", CollectionTrustLevel.Red, false)]
+    [InlineData("""{ "complete": true, "snapshotFormat": "garbage" }""", CollectionTrustLevel.Red, false)]
+    [InlineData("""{ "complete": true, "snapshotFormat": 1 }""", CollectionTrustLevel.Red, false)]
+    public void SnapshotFormat_SignalReflectsCompatibility(string manifest, CollectionTrustLevel expected, bool expectUnknown)
+    {
+        var report = CollectionTrustAssessor.AssessManifestJson(manifest);
+        var signal = Signal(report, "Snapshot format");
+        Assert.Equal(expected, signal.Level);
+        Assert.Equal(expectUnknown, signal.IsUnknown);
     }
 }

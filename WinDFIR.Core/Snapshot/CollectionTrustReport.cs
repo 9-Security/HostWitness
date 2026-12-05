@@ -132,6 +132,7 @@ public static class CollectionTrustAssessor
                 signals.Add(BuildIntegritySignal(integrityStatus.Value));
 
             signals.Add(BuildCompletenessSignal(root));
+            signals.Add(BuildSnapshotFormatSignal(root));
             signals.Add(BuildEventCapSignal(summary));
             signals.Add(BuildEtwDropSignal(summary));
             signals.Add(BuildUiBackpressureSignal(summary));
@@ -180,6 +181,32 @@ public static class CollectionTrustAssessor
         if (complete == false)
             return Red("Bundle completeness", "Manifest marks the bundle as NOT complete — export did not finish.");
         return Unknown("Bundle completeness", "No completeness marker; bundle may predate the 'complete' flag.");
+    }
+
+    private static CollectionTrustSignal BuildSnapshotFormatSignal(JsonElement root)
+    {
+        const string name = "Snapshot format";
+        SnapshotFormatCheck check;
+        if (!root.TryGetProperty(SnapshotFormat.ManifestKey, out var value))
+            check = SnapshotFormat.Classify(null);
+        else if (value.ValueKind == JsonValueKind.String)
+            check = SnapshotFormat.Classify(value.GetString());
+        else
+            check = new SnapshotFormatCheck(SnapshotFormatCompatibility.Unsupported, value.GetRawText());
+
+        return check.Compatibility switch
+        {
+            SnapshotFormatCompatibility.Current =>
+                Green(name, $"Format {check.RawValue} matches this build ({SnapshotFormat.Current})."),
+            SnapshotFormatCompatibility.NewerMinor =>
+                Amber(name, $"Format {check.RawValue} was written by a newer HostWitness (this build reads {SnapshotFormat.Current}); " +
+                            "fields added in the newer format are not shown or assessed."),
+            SnapshotFormatCompatibility.Unversioned =>
+                Unknown(name, "No snapshotFormat in the manifest; bundle may predate format versioning."),
+            _ =>
+                Red(name, $"Format {Truncate(check.RawValue ?? string.Empty, 40)} is not supported by this build " +
+                          $"(supports {SnapshotFormat.CurrentMajor}.x); this assessment may misread the manifest.")
+        };
     }
 
     private static CollectionTrustSignal BuildEventCapSignal(JsonElement? summary)

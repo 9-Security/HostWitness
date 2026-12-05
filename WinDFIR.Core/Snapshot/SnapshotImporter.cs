@@ -17,6 +17,7 @@ public static class SnapshotImporter
     /// <param name="folderPath">Path to the snapshot folder or its parent (if multiple <c>snapshot_*</c> children exist, the lexicographically smallest with <c>timeline.json</c> is used).</param>
     /// <param name="cancellationToken">Optional cancellation.</param>
     /// <returns>Read-only index with loaded events; empty if not found or invalid.</returns>
+    /// <exception cref="NotSupportedException">The bundle's <c>snapshotFormat</c> is not supported by this build.</exception>
     public static async Task<SnapshotActivityIndex> LoadFromFolderAsync(string folderPath, CancellationToken cancellationToken = default)
     {
         var timelinePath = ResolveTimelinePath(folderPath);
@@ -24,6 +25,8 @@ public static class SnapshotImporter
             return new SnapshotActivityIndex(Array.Empty<ActivityEvent>());
 
         var evidenceBaseDirectory = Path.GetDirectoryName(timelinePath);
+        if (evidenceBaseDirectory != null)
+            SnapshotFormat.EnsureLoadable(evidenceBaseDirectory);
         await using var fs = File.OpenRead(timelinePath);
         using var doc = await JsonDocument.ParseAsync(fs, cancellationToken: cancellationToken);
         var events = LoadEvents(doc, evidenceBaseDirectory);
@@ -34,6 +37,7 @@ public static class SnapshotImporter
     /// <summary>
     /// Synchronous overload: loads timeline from folder.
     /// </summary>
+    /// <exception cref="NotSupportedException">The bundle's <c>snapshotFormat</c> is not supported by this build.</exception>
     public static SnapshotActivityIndex LoadFromFolder(string folderPath)
     {
         var timelinePath = ResolveTimelinePath(folderPath);
@@ -41,6 +45,8 @@ public static class SnapshotImporter
             return new SnapshotActivityIndex(Array.Empty<ActivityEvent>());
 
         var evidenceBaseDirectory = Path.GetDirectoryName(timelinePath);
+        if (evidenceBaseDirectory != null)
+            SnapshotFormat.EnsureLoadable(evidenceBaseDirectory);
         using var fs = File.OpenRead(timelinePath);
         using var doc = JsonDocument.Parse(fs);
         var events = LoadEvents(doc, evidenceBaseDirectory);

@@ -169,13 +169,15 @@ snapshot_<timestamp>/
 
 Export and session save are capped at 500,000 events per run. Export **fails** rather than writing an incomplete `hashes.txt` if any copied raw file cannot be hashed. Locked artifacts are copied through VSS when `UseVssSnapshots` is on.
 
-`manifest.json` is assembled by `CollectionMetadataBuilder` and includes a stable `collectionId` (GUID), `modeProfile`, the `preflight` report (`PreflightReport`: admin, VSS state, output directory writability, free space, enabled providers), `collectionSummary` (event counts and caps, artifact copy completeness, ETW and UI drop totals), registry mode, tool version (`ToolVersionProvider`) and `knownLimitations`.
+`manifest.json` is assembled by `CollectionMetadataBuilder` and includes the bundle format version `snapshotFormat`, a stable `collectionId` (GUID), `modeProfile`, the `preflight` report (`PreflightReport`: admin, VSS state, output directory writability, free space, enabled providers), `collectionSummary` (event counts and caps, artifact copy completeness, ETW and UI drop totals), registry mode, tool version (`ToolVersionProvider`) and `knownLimitations`.
+
+**Format versioning.** `snapshotFormat` is `major.minor` (currently `1.0`, defined in `SnapshotFormat`). Bump the minor for additive changes older readers can ignore (new optional fields or files); bump the major when an older reader would misread the bundle (renamed or removed fields, changed meaning or layout). The exporter writes the value after applying caller-supplied manifest extras, so it cannot be overridden.
 
 ### 8.2 Opening and reviewing
 
 - `SnapshotIntegrityVerifier` checks `hashes.txt` in both directions (every listed file matches, and no undeclared files exist). The UI warns before loading an unverified or failed bundle.
-- `SnapshotImporter` loads `timeline.json` into a `SnapshotActivityIndex` and confines evidence references to the bundle's own `raw/` directory.
-- `CollectionTrustReport` reads only the manifest and produces a red/amber/green assessment per dimension (integrity, truncation, ETW drops, UI drops, artifact copies, VSS source, preflight, privilege, registry mode); missing fields are `UNKNOWN` and treated as caution. The UI shows it in the Collection Trust window.
+- `SnapshotImporter` loads `timeline.json` into a `SnapshotActivityIndex` and confines evidence references to the bundle's own `raw/` directory. It first checks `snapshotFormat` through `SnapshotFormat` and refuses a different major version or a value that is not a `major.minor` version; a newer minor of the same major and an unversioned (older) bundle still load.
+- `CollectionTrustReport` reads only the manifest and produces a red/amber/green assessment per dimension (integrity, completeness, snapshot format, truncation, ETW drops, UI drops, artifact copies, VSS source, preflight, privilege, registry mode); missing fields are `UNKNOWN` and treated as caution. The UI shows it in the Collection Trust window.
 - `SnapshotMerger` merges the live index into an export index and computes baseline-vs-snapshot diffs.
 
 ### 8.3 Other persistence
@@ -245,4 +247,4 @@ Details and priorities: [TECH_DEBT.md](TECH_DEBT.md).
 
 ---
 
-*Document last updated: 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*
+*Document last updated: 2026-12-05 (§8 `snapshotFormat` versioning rule and import check); 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*
