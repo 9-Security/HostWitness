@@ -12,7 +12,7 @@
 | §4 Docking | ⏸ 以 Detach／Restore 滿足需求，未開工 |
 | §5 P/Invoke | ✅ `SafeRegistryHandle`、無 `DangerousGetHandle`，註解與文件連結已補 |
 | §6 `MainWindow.xaml.cs` 過大 | ❌ **新增**：約 4,600 行，為目前最大結構債 |
-| §7 匯出格式版本治理 | ❌ **新增**：SQLite 不拒絕較新版本、manifest 無格式版本 |
+| §7 匯出格式版本治理 | 🟡 SQLite 已修正（唯讀開啟、拒絕較新版本）；**manifest 仍無格式版本** |
 | §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
 | §10 Obsolete API | ⏸ 保留相容，待移除 |
@@ -31,8 +31,8 @@
 
 ### 優先 2 — 匯出格式版本治理（§7）
 
-- **理由**：自 v1.3.0 起 snapshot bundle 透過 case repository 在多主機間交換，已實質成為「可交換格式」；SQLite 匯出亦可能被他機開啟。目前缺少版本拒絕規則，新舊版本混用時可能靜默誤讀。
-- **建議處理方式**：SQLite 載入遇到**較新** `schema_version` 時拒絕並提示（比照 `SessionPersistence`）；`manifest.json` 加入明確格式版本欄位，並由 `SnapshotImporter`／`CollectionTrustReport` 檢查。
+- **理由**：自 v1.3.0 起 snapshot bundle 透過 case repository 在多主機間交換，已實質成為「可交換格式」；SQLite 匯出亦可能被他機開啟。SQLite 已改為唯讀開啟並拒絕較新版本；snapshot bundle 仍缺版本拒絕規則，新舊版本混用時可能靜默誤讀。
+- **建議處理方式**：`manifest.json` 加入明確格式版本欄位，並由 `SnapshotImporter`／`CollectionTrustReport` 檢查（SQLite 部分已完成，見 §7）。
 
 ### 優先 3 — Intake 伺服器 hardening（§8）
 
@@ -89,7 +89,7 @@
 | 機制 | 用途 | 版本處理 |
 |------|------|----------|
 | `SessionPersistence`（`%AppData%\HostWitness\last_session`：`timeline.json` + `meta.json`） | 工作階段還原；關閉時自動儲存，另有 **File → Save session now** | `sessionSchemaVersion`（目前 1）；遇較新版本**拒絕載入**並提示，舊 meta 缺欄仍相容 |
-| `SqliteIndexPersistence` | 匯出 SQLite 供離線查詢；可分頁載回 UI（`LoadEventsPage` → `SnapshotActivityIndex`） | `schema_version`（目前 2）；v1 → v2 自動補 `category` 欄位；**不拒絕較新版本**，見 §7 |
+| `SqliteIndexPersistence` | 匯出 SQLite 供離線查詢；可分頁載回 UI（`LoadEventsPage` → `SnapshotActivityIndex`） | `schema_version`（目前 2）；讀取一律唯讀、不做 migration；遇較新或無法辨識的版本**拒絕載入**；舊 v1（無 `category` 欄位）照原樣讀取，見 §7 |
 | Snapshot bundle（`SnapshotExporter`／`SnapshotImporter`） | 證據交付與跨主機交換（case repository） | 僅記錄 `toolVersion`，**無格式版本**，見 §7 |
 
 三者都**不是**長期 canonical store。
@@ -153,13 +153,13 @@
 
 **現狀**
 
-- **SQLite**（`SqliteIndexPersistence`）：寫入 `schema_version` = 2，載入時會自動將 v1 遷移至 v2。但 `EnsureSchema` 對**任何**不等於目前版本的值（包含**較新**版本）都直接改寫為 2，不會拒絕；且讀取路徑（`EnumerateEventsByTimeRange`、`LoadEventsPage`、`CountEventsByTimeRange`）都會先呼叫 `EnsureSchema`，也就是**開啟檔案時可能修改檔案**（建立 meta 表／索引、補欄位、改寫版本）。
+- **SQLite**（`SqliteIndexPersistence`）：✅ **已修正（2026-12-05）**。原本讀取路徑會先呼叫 `EnsureSchema`，把任何不等於 2 的 `schema_version`（包含較新版本）改寫為 2，並在開啟時建立 meta 表／索引、補欄位，等於開啟即修改檔案。現在所有讀取路徑以 `Mode=ReadOnly` 開啟、不做任何 migration：較新或無法辨識的 `schema_version` 丟出 `NotSupportedException`（UI 顯示「Load failed」與原因）；舊 v1 檔（無 `category` 欄位）照原樣讀取，category 篩選與分頁改在記憶體中進行；沒有 `events` 表的非 HostWitness 資料庫回傳空結果且不建立任何表。測試：`SqliteIndexPersistenceSchemaTests`（以 SHA-256 驗證讀取前後檔案不變）。
 - **Snapshot bundle**：`manifest.json` 記錄 `toolVersion`，但沒有 bundle 格式版本欄位；`SnapshotImporter` 與 `CollectionTrustReport` 只能依欄位存在與否推斷。
 
-**影響**：較新版本工具產生的 SQLite 或 bundle 若被舊版開啟，可能被靜默誤讀或改寫；對送交他人的 SQLite 檔，開啟即修改也不符合「唯讀檢視」的預期。
+**影響（尚存部分）**：較新版本工具產生的 bundle 若被舊版開啟，可能被靜默誤讀。
 
 **建議**：
-1. SQLite 遇到較新 `schema_version` 時拒絕並提示（比照 `SessionPersistence`）；遷移改為明確動作或另存新檔，檢視時以唯讀開啟。
+1. ~~SQLite 遇到較新 `schema_version` 時拒絕並提示；檢視時以唯讀開啟~~ ✅ 已完成。
 2. `manifest.json` 加入格式版本（例如 `bundleFormatVersion`），由匯入與 trust 檢查；遇較新版本提示更新工具。
 3. 加入 golden sample 測試，版本 bump 時必跑。
 
@@ -201,4 +201,4 @@
 
 ---
 
-**文件更新**：2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）

@@ -275,3 +275,164 @@ public class SqliteIndexPersistenceTests
         }
     }
 }
+
+/// <summary>
+/// SqliteIndexPersistence read paths must never modify the database, must refuse a newer schema version,
+/// and must still read a legacy v1 export (no category column) without migrating it.
+/// </summary>
+public class SqliteIndexPersistenceSchemaTests
+{
+    private static string NewDbPath() =>
+        Path.Combine(Path.GetTempPath(), "HostWitness_SqliteSchema_" + Guid.NewGuid().ToString("N")[..8] + ".db");
+
+    private static void Execute(string dbPath, string sql)
+    {
+        var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ConnectionString;
+        using var conn = new Microsoft.Data.Sqlite.SqliteConnection(cs);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static string Sha256(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+    }
+
+    private static void Cleanup(string dbPath)
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+        {
+            try { File.Delete(dbPath + suffix); } catch { /* ignore */ }
+        }
+    }
+
+    private static InMemoryActivityIndex SampleIndex()
+    {
+        var index = new InMemoryActivityIndex(100);
+        var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < 5; i++)
+        {
+            index.AddEvent(new ActivityEvent
+            {
+                Timestamp = t0.AddMinutes(i),
+                Category = i % 2 == 0 ? "File" : "Registry",
+                Action = "Query",
+                Summary = $"Event {i}",
+                Evidence = new List<EvidenceRef>()
+            });
+        }
+        return index;
+    }
+
+    private static string JsonLiteral(ActivityEvent e) => SessionPersistence.SerializeEventToJson(e).Replace("'", "''");
+
+    [Fact]
+    public void Load_DoesNotModifyCurrentSchemaDatabase()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            SqliteIndexPersistence.Export(SampleIndex(), dbPath);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            var before = Sha256(dbPath);
+
+            Assert.Equal(5, SqliteIndexPersistence.LoadEvents(dbPath).Count);
+            Assert.Equal(2, SqliteIndexPersistence.LoadEventsPage(dbPath, DateTime.MinValue, DateTime.MaxValue, 0, 2, "Registry").Count);
+            Assert.Equal(3, SqliteIndexPersistence.CountEventsByTimeRange(dbPath, DateTime.MinValue, DateTime.MaxValue, "File"));
+
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Assert.Equal(before, Sha256(dbPath));
+        }
+        finally
+        {
+            Cleanup(dbPath);
+        }
+    }
+
+    [Theory]
+    [InlineData("3")]
+    [InlineData("99")]
+    [InlineData("not-a-version")]
+    public void Load_NewerOrUnrecognizedSchemaVersion_IsRefusedAndFileUnchanged(string version)
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            SqliteIndexPersistence.Export(SampleIndex(), dbPath);
+            Execute(dbPath, $"UPDATE [meta] SET [value] = '{version}' WHERE [key] = 'schema_version'");
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            var before = Sha256(dbPath);
+
+            Assert.Throws<NotSupportedException>(() => SqliteIndexPersistence.LoadEvents(dbPath));
+            Assert.Throws<NotSupportedException>(() =>
+                SqliteIndexPersistence.LoadEventsPage(dbPath, DateTime.MinValue, DateTime.MaxValue, 0, 10));
+            Assert.Throws<NotSupportedException>(() =>
+                SqliteIndexPersistence.CountEventsByTimeRange(dbPath, DateTime.MinValue, DateTime.MaxValue));
+
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Assert.Equal(before, Sha256(dbPath));
+        }
+        finally
+        {
+            Cleanup(dbPath);
+        }
+    }
+
+    [Fact]
+    public void Load_LegacyV1Database_ReadsWithoutMigrating()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            // v1 layout: no meta table, no category column.
+            var events = SampleIndex().GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue).ToList();
+            var values = string.Join(",", events.Select(e => $"('{e.Timestamp:O}', '{JsonLiteral(e)}')"));
+            Execute(dbPath,
+                "CREATE TABLE [events] ([id] INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, [timestamp] TEXT NOT NULL, [data] TEXT NOT NULL);" +
+                $"INSERT INTO [events] ([timestamp], [data]) VALUES {values};");
+            var before = Sha256(dbPath);
+
+            Assert.Equal(5, SqliteIndexPersistence.LoadEvents(dbPath).Count);
+            Assert.Equal(3, SqliteIndexPersistence.LoadEventsByCategory(dbPath, "File").Count);
+            Assert.Equal(2, SqliteIndexPersistence.CountEventsByTimeRange(dbPath, DateTime.MinValue, DateTime.MaxValue, "Registry"));
+
+            // Paging with an in-memory category filter: File events are 0, 2, 4.
+            var page = SqliteIndexPersistence.LoadEventsPage(dbPath, DateTime.MinValue, DateTime.MaxValue, 1, 1, "File");
+            Assert.Equal("Event 2", Assert.Single(page).Summary);
+            Assert.Empty(SqliteIndexPersistence.LoadEventsPage(dbPath, DateTime.MinValue, DateTime.MaxValue, 3, 5, "File"));
+
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Assert.Equal(before, Sha256(dbPath));
+        }
+        finally
+        {
+            Cleanup(dbPath);
+        }
+    }
+
+    [Fact]
+    public void Load_UnrelatedDatabase_ReturnsEmptyAndCreatesNothing()
+    {
+        var dbPath = NewDbPath();
+        try
+        {
+            Execute(dbPath, "CREATE TABLE [other] ([x] INTEGER); INSERT INTO [other] VALUES (1);");
+            var before = Sha256(dbPath);
+
+            Assert.Empty(SqliteIndexPersistence.LoadEvents(dbPath));
+            Assert.Empty(SqliteIndexPersistence.LoadEventsPage(dbPath, DateTime.MinValue, DateTime.MaxValue, 0, 10));
+            Assert.Equal(0, SqliteIndexPersistence.CountEventsByTimeRange(dbPath, DateTime.MinValue, DateTime.MaxValue));
+
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Assert.Equal(before, Sha256(dbPath));
+        }
+        finally
+        {
+            Cleanup(dbPath);
+        }
+    }
+}
