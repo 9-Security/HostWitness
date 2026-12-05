@@ -22,6 +22,10 @@ Event Log View 專門顯示由 `EventLogProvider` 產生的事件，提供以 Lo
   - `EventId`
   - `Level`
   - `Source`
+  - `RecordId`、`MachineName`（離線另有 `Mode=Offline`、`OfflineSource`）
+  - 具名 `EventData` 欄位以原名保存（如 Sysmon 的 `Image`、`CommandLine`、`TargetObject`；Security 的 `SubjectUserName`、`NewProcessName`）；`UserData` 的葉節點值亦以元素名保存。名稱與上列系統欄位衝突者改存為 `EventData_<名稱>`，避免證據內容覆寫系統欄位。
+  - 位置式 `Property_0`..`Property_19`（保留相容）
+- 說明：2026-12 之前版本的 XML 解析未使用事件 namespace，具名欄位實際上從未被抽出；離線讀取分析機未安裝 provider 的事件（如無 Sysmon 時讀 Sysmon evtx）時，整份記錄會被略過。兩者皆已修正。
 
 ## 驗證建議
 1. 執行 `Release\HostWitness.exe`

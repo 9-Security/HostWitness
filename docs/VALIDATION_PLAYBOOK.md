@@ -43,5 +43,6 @@ For every parser, feed: truncated files, zeroed files, wrong-size records, corru
 - `Validation/JumpListDifferentialTests` — DestList vs JLECmd across all files (≥95% entry coverage, ≥80% path agreement).
 - `Validation/PositiveDetectionTests` — planted-bad fires for PowerShell/ScheduledTask/WMI/BITS/cross-source.
 - `CrossSourceRealHiveTests`, `SrumParserGroundTruthTests`, `BitsParserTests` (real-sample, gated on presence).
+- `SigmaRegressionTests` — SigmaHQ's own regression corpus: each real `.evtx` goes through the offline `EventLogProvider` and the Sigma engine and must trigger its rule with the expected match count (187/187 at r2026-07-01; four samples whose official count undercounts are listed as lower bounds after manual verification). Gated on `HOSTWITNESS_SIGMAHQ_DIR` pointing at a SigmaHQ checkout (use a Windows path). `HostWitness.Agent --sigma-check=<rules dir>` checks that a rule tree loads (2,395 / 2,403 SigmaHQ Windows rules; the rest are EDR-only categories).
 
 All sample-dependent tests are **gated on file presence**, so the suite stays green on machines without the corpus. Drop a corpus in and they activate.

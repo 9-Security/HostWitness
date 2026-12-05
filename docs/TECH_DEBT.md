@@ -1,6 +1,6 @@
 # 技術債與架構備忘 (Technical Debt)
 
-本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 **v1.3.1** 程式現況。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
+本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 **v1.3.1 之後的 `main`** 程式現況（含未發布的 Sigma 偵測）。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
 
 **處理狀態摘要**
 
@@ -16,6 +16,7 @@
 | §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
 | §10 Obsolete API | ⏸ 保留相容，待移除 |
+| §11 Agent 離線 `--evtx` 受採集計時器截斷 | ❌ **新增**：採集秒數過短時離線解析被中止 |
 | `ShellExecute`／`Process.Start` hardening | ✅ 全部集中於 `ShellLaunchHelper`（UI 內已無其他 `Process.Start` 呼叫處） |
 
 ---
@@ -193,6 +194,14 @@
 
 ---
 
+## 11. Agent 離線 `--evtx` 受採集計時器截斷（新增）
+
+**現狀**：Agent 一律「啟動採集器 → 等待採集秒數 → 停止」。離線 `.evtx` 解析有明確終點，但仍會在計時器到期時被 `StopAsync` 取消，未讀完的記錄靜默遺失（實測 10 個 evtx：1 秒只得 1,515 筆，60 秒得 91,594 筆）。Snapshot manifest 未標示此截斷。
+
+**建議處理方式**：離線來源（`--evtx`，及同性質的 `--srum/--bits/--wmi`）改為 `RunToCompletionAsync` 跑完後才停止，或至少等待離線 provider 完成再開始計時；並在 manifest／trust report 記錄是否提前中止。
+
+---
+
 ## 已完成項目（保留紀錄）
 
 - **ShellExecute／`Process.Start` hardening**：`WinDFIR.UI.Services.ShellLaunchHelper` 為唯一入口 — Settings 說明連結走 `TryOpenRegistryHelpLink`（僅應用程式目錄內既有檔案或 `http`／`https`），Process 檢視「開啟目錄」走 `TryRevealPathInExplorer`（僅已存在的本機檔案或資料夾）；失敗時 `Debug.WriteLine` + `MessageBox`。新增呼叫處請改走此 helper。
@@ -205,8 +214,10 @@
   4. Open from SQLite 改為單一連線讀取全部（原本依回傳筆數推進 offset，遇到壞列會重複或漏讀）；`LoadEventsPage` 文件註明 offset 以儲存列計算。
   5. 錯誤訊息中的不可信值截斷至 40 字元；拒絕含 generated column、缺必要欄位或 virtual table 的 `events`；單一字串／blob 上限 16 MB；NULL 與非文字列略過而非中斷載入。
   - 已知但未變更：case repository 發布（`BundleLayout.ResolveBundleDirectory`）在父資料夾有多個 bundle 時選**最新**，開啟流程選**最舊**；UI 現在把已解析的 bundle 目錄傳給發布對話框，兩者在 UI 中一致，但直接對父資料夾呼叫時規則仍不同。
+- **Sigma 規則偵測（2026-12-05）**：新功能放在 Core（`Detection/Sigma`）與 `MainWindow.Sigma.cs` partial，**未**加進 `MainWindow.xaml.cs` 主體（§6 方針）。上線前 security review 發現並修正：YAML／條件深度造成無法攔截的 stack overflow、`N of` 模式 regex 卡死、萬用字元 regex 逾時未回報、事件 payload 可覆寫系統欄位、自訂規則靜默取代內建規則、主控台輸出注入；皆有對應測試。已知未變更：已開啟 Snapshot 中既有的 Detection 事件會被信任用於去重。
+- **EventLogProvider 既有缺陷（2026-12-05）**：XML 查詢未帶事件 namespace，具名欄位從未抽出、`ProcessId` 連結從未生效；離線記錄的 provider 未安裝時 `LevelDisplayName` 丟例外，記錄整筆被略過。
 - **`KeyGenerator` 舊 API 測試**：已降級為相容性測試，並補上主路徑與 Registry 回歸測試。
 
 ---
 
-**文件更新**：2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）

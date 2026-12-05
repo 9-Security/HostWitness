@@ -15,6 +15,7 @@ HostWitness is best placed on the **front line of Windows incident response**—
 - **Initial intrusion assessment and scoping.** Live Process, Live TCP, ETW, and Event Log help surface active processes, connections, and traces of PowerShell, WMI, Task Scheduler, Sysmon, and related activity. Exported `.evtx` files from another host or a VSS copy can be loaded offline.
 - **Reconstructing execution chains.** Browser History, Recent LNK, Jump List (including DestList), Prefetch, Amcache, BAM/DAM last-execution, PowerShell (PSReadLine) history, and Timeline together can link download, open, execution, and user interaction.
 - **Persistence hunting.** Offline Hive coverage includes Run/RunOnce, Services, Winlogon, IFEO, StartupApproved, UserAssist, ShimCache, and similar keys. Startup folders, on-disk Scheduled Task XML, the registry `TaskCache`, and WMI event subscriptions (`OBJECTS.DATA`) are covered too.
+- **Known-bad pattern matching.** A native Sigma engine scans event-log events with 2,088 built-in SigmaHQ Windows rules plus the analyst's own rule folders (UI or `Agent --sigma`); matches become `Detection` events in the timeline with rule, author and source link.
 - **Spotting hiding and tampering.** Cross-source anomaly detection compares live API views with raw/offline sources (services, scheduled tasks, Run keys, processes) and flags discrepancies as advisory leads.
 - **Dropped files and anti-forensics.** MFT views support in-use vs deleted paths, full paths, timestamp deltas, and time-stomp suspects, per volume or in a merged "All sources" view.
 - **Usage and transfer evidence.** SRUM (`SRUDB.dat`) gives per-app network and resource usage; BITS (`qmgr.db`) recovers queued download URLs and destinations.
@@ -41,6 +42,7 @@ HostWitness is best placed on the **front line of Windows incident response**—
 - **ETW throttling, bounded ingest queues, UI backpressure, and snapshot/export caps (about 500k events)** mean that on very noisy hosts **"not seen" does not mean "not present."** The Collection Trust view makes these caveats visible but does not remove them.
 - **Live Registry and Create Dump** add value but increase **disturbance and dispute risk**. Without a strict SOP, triage features can be misused as if they were a forensic baseline.
 - **MFT:** each raw read is still capped at 100 MB (partial sources are clearly labeled), and unusual record layouts may need external tools. Treat it as a **rapid verifier**, not a full NTFS deep dive.
+- **Sigma coverage follows collection.** Only event-log events are scanned, live collection reads a fixed channel set (20,000 records per log), and most rules need Sysmon; correlation/aggregation rules are not supported. Matches are leads with documented false positives, not verdicts.
 - **Triage-depth decoding for some artifacts.** BITS and WMI parsing use conservative string extraction: they recover URLs, paths, names, filters and bindings, but not BITS transfer state/byte counts/per-transfer times or the WMI consumer's command payload. SRUM timestamps are hourly buckets. SRUM, BITS and WMI parsing are opt-in, and one session cannot open ESE databases with different page sizes (restart the app to switch).
 - **Remote collection is a building block, not an orchestration product.** The Agent and case repository ship, but there is no built-in remote deployment. The HTTP intake has no built-in TLS or upload size/rate limits (run it on a trusted LAN or behind a TLS-terminating reverse proxy). The Agent documentation still treats remote-deployment validation and a collection SOP as future work.
 - **Release binaries are self-signed.** Windows SmartScreen shows an "unknown publisher" prompt, so verify SHA-256 hashes before running (see `docs/VERIFY_AND_SMARTSCREEN.md`).
@@ -58,6 +60,12 @@ These items were enhancement goals in the earlier version of this brief and have
 - **Central case repository** (filesystem and HTTP intake) with integrity-gated, idempotent, resumable publishing.
 - **Supply-chain hardening:** the SQLite CVE-2025-6965 fix, and all projects report zero vulnerable packages.
 
+On `main` since v1.3.1 (not yet in a release):
+
+- **Sigma rule detection** (built-in SigmaHQ rules, user rule folders, UI scan, `Agent --sigma` / `--sigma-check`), validated against SigmaHQ's real `.evtx` regression samples.
+- **Event log field extraction fixed:** named `EventData`/`UserData` fields are now extracted (previously only positional `Property_N`), and offline records from providers not installed on the analysis machine (e.g. Sysmon) are no longer dropped.
+- **Export format governance and security fixes:** SQLite exports open read-only and reject newer schema versions; `snapshotFormat` is enforced on import; hardened snapshot and SQLite evidence reads.
+
 ---
 
 ## Enhancement goals for upcoming releases
@@ -66,7 +74,7 @@ The items below are **planned strengthening targets** for future versions—not 
 
 ### P1 — High priority
 
-- **Analyst-first pivots / detection:** built-in workflows such as **suspicious PowerShell**, **new dropped executables**, **first execution after persistence**, and **download-then-execute**, with optional mapping to **MITRE ATT&CK**.
+- **Analyst-first pivots / detection:** Sigma matching now ships; next are a dedicated Detections view (triage by rule/level/ATT&CK tag, jump to the source event) and built-in workflows such as **new dropped executables**, **first execution after persistence**, and **download-then-execute**.
 - **Trusted distribution:** code signing from a recognized CA (open-source signing is planned) so released binaries no longer trigger the "unknown publisher" warning.
 
 ### P2 — Medium priority
@@ -100,6 +108,7 @@ Paths are relative to the repository root.
 | Offline hive | `WinDFIR.Providers/OfflineHiveRegistryProvider.cs` |
 | Artifact parsers | `WinDFIR.Providers/Parsers/` |
 | Cross-source anomalies | `WinDFIR.Core/Analysis/CrossSourceAnomalyDetector.cs` |
+| Sigma detection | `WinDFIR.Core/Detection/Sigma/` (rules: `Detection/Sigma/Rules/`, DRL 1.1) |
 | Snapshot export | `WinDFIR.Core/Snapshot/SnapshotExporter.cs` |
 | Collection metadata | `WinDFIR.Core/Snapshot/CollectionMetadataBuilder.cs` |
 | Collection trust | `WinDFIR.Core/Snapshot/CollectionTrustReport.cs` |

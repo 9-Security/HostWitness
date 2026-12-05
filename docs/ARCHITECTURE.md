@@ -253,12 +253,13 @@ A linear run: parse arguments (output directory, collection seconds, `--provider
 
 ## 13. Known structural debt
 
-- **`MainWindow.xaml.cs` is large (about 4,600 lines).** Provider orchestration, snapshot/session handling and publishing still live in the window's code-behind rather than in services or view models. New features should go into Core services or view models, not the window.
+- **`MainWindow.xaml.cs` is large (about 4,600 lines).** Provider orchestration, snapshot/session handling and publishing still live in the window's code-behind rather than in services or view models. New features should go into Core services or view models, not the window (the Sigma scan follows this: logic in `Core/Detection/Sigma`, UI glue in the `MainWindow.Sigma.cs` partial).
 - **Live registry** (`RegistrySearchProvider`) mixes the .NET registry API with P/Invoke and is kept only as an opt-in, non-forensic inspector; whether to remove it in a major version is open.
+- **The Agent stops offline sources on its collection timer.** `--evtx` (and the other file-based sources) are cancelled when the collection seconds elapse even though offline parsing has a definite end, so a short window silently truncates offline evidence.
 - **Obsolete `ActivityEvent` / `IActivityIndex` members** remain for compatibility and can be removed once no caller uses them.
 
 Details and priorities: [TECH_DEBT.md](TECH_DEBT.md).
 
 ---
 
-*Document last updated: 2026-12-05 (§8.2 `SnapshotBundleLocator`; §8.3 `SqliteExportSource` hardening after security review); 2026-12-05 (§8 `snapshotFormat` versioning rule and import check); 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*
+*Document last updated: 2026-12-05 (§7.1 Sigma detection; §11.1 `--sigma`/`--sigma-check`; §13 Agent offline-source truncation); 2026-12-05 (§8.2 `SnapshotBundleLocator`; §8.3 `SqliteExportSource` hardening after security review); 2026-12-05 (§8 `snapshotFormat` versioning rule and import check); 2026-12-05 (full rewrite to match v1.3.1 code: data model, providers, analysis, snapshot bundle, case repository, Agent/UI hosts).*
