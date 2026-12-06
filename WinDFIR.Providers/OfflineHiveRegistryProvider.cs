@@ -309,6 +309,9 @@ public class OfflineHiveRegistryProvider : IProvider
         foreach (var value in key.Values)
         {
             var valueData = value.ValueData?.ToString() ?? string.Empty;
+            // Readable form of string and number values: ValueData below is the raw bytes as hex, cut at 200
+            // characters (≈33 UTF-16 characters), which loses most paths and command lines.
+            var valueText = DecodedText(value.ValueType.ToString(), valueData);
             if (value.ValueDataRaw is byte[] bytes)
             {
                 valueData = BitConverter.ToString(bytes).Replace("-", " ");
@@ -326,7 +329,8 @@ public class OfflineHiveRegistryProvider : IProvider
                 valueData,
                 value.ValueDataRaw as byte[],
                 resolvedPath,
-                null))
+                null,
+                valueText))
             {
                 EventProduced?.Invoke(this, evt);
             }
@@ -347,7 +351,8 @@ public class OfflineHiveRegistryProvider : IProvider
         string valueDataDisplay,
         byte[]? valueRaw,
         string resolvedPath,
-        Func<byte[], IReadOnlyList<ShimCacheEntry>>? shimParserOverride = null) =>
+        Func<byte[], IReadOnlyList<ShimCacheEntry>>? shimParserOverride = null,
+        string? valueText = null) =>
         BuildOfflineRegistryValueEvents(
             baseFields,
             registryObjectKeyPathFull,
@@ -359,7 +364,28 @@ public class OfflineHiveRegistryProvider : IProvider
             valueDataDisplay,
             valueRaw,
             resolvedPath,
-            shimParserOverride);
+            shimParserOverride,
+            valueText);
+
+    /// <summary>Longest decoded value text kept (characters).</summary>
+    private const int MaxValueTextLength = 4096;
+
+    /// <summary>
+    /// The registry library's decoded value for string and number types (REG_SZ, REG_EXPAND_SZ, REG_MULTI_SZ,
+    /// REG_DWORD, REG_QWORD), bounded; null for binary and other types.
+    /// </summary>
+    internal static string? DecodedText(string valueType, string decoded)
+    {
+        var isText = valueType.Equals("RegSz", StringComparison.OrdinalIgnoreCase)
+            || valueType.Equals("RegExpandSz", StringComparison.OrdinalIgnoreCase)
+            || valueType.Equals("RegMultiSz", StringComparison.OrdinalIgnoreCase)
+            || valueType.Equals("RegDword", StringComparison.OrdinalIgnoreCase)
+            || valueType.Equals("RegQword", StringComparison.OrdinalIgnoreCase);
+        if (!isText)
+            return null;
+        decoded = decoded.TrimEnd('\0');
+        return decoded.Length > MaxValueTextLength ? decoded[..MaxValueTextLength] : decoded;
+    }
 
     private static List<ActivityEvent> BuildOfflineRegistryValueEvents(
         Dictionary<string, object> baseFields,
@@ -372,7 +398,8 @@ public class OfflineHiveRegistryProvider : IProvider
         string valueDataDisplay,
         byte[]? valueRaw,
         string resolvedPath,
-        Func<byte[], IReadOnlyList<ShimCacheEntry>>? shimParserOverride)
+        Func<byte[], IReadOnlyList<ShimCacheEntry>>? shimParserOverride,
+        string? valueText = null)
     {
         var events = new List<ActivityEvent>();
         var fields = new Dictionary<string, object>(baseFields)
@@ -384,7 +411,10 @@ public class OfflineHiveRegistryProvider : IProvider
 
         var summary = $"{queryName}: {keyPathRelative}\\{valueName}";
         var primaryTimestamp = keyLastWriteUtc;
-        OfflineRegistryPersistenceEnrichment.Apply(queryName, keyPathRelative, valueName, valueDataDisplay, valueRaw, fields,
+        if (valueText is not null)
+            fields["ValueText"] = valueText;
+        // Enrichment parses paths and numbers: give it the decoded value when there is one, not the hex.
+        OfflineRegistryPersistenceEnrichment.Apply(queryName, keyPathRelative, valueName, valueText ?? valueDataDisplay, valueRaw, fields,
             ref summary);
 
         // BAM/DAM records per-user last-execution FILETIME under Services\bam|dam\...\UserSettings\<SID>.

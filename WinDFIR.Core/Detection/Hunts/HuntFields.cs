@@ -14,6 +14,11 @@ public static class HuntFields
     public const string DownloadUrl = "HuntDownloadUrl";
     public const string DownloadPath = "HuntDownloadPath";
     public const string DownloadBrowser = "HuntDownloadBrowser";
+    public const string Persistence = "HuntPersistence";
+    public const string PersistenceCommand = "HuntPersistenceCommand";
+    public const string PersistenceTime = "HuntPersistenceTime";
+    public const string PersistenceTimeSource = "HuntPersistenceTimeSource";
+    public const string EarlierRun = "HuntEarlierRun";
     public const string ExecutionTime = "HuntExecutionTime";
     public const string ExecutionPath = "HuntExecutionPath";
     public const string ExecutionSources = "HuntExecutionSources";
@@ -30,10 +35,15 @@ public static class HuntFields
         (DownloadUrl, "From URL"),
         (DownloadPath, "Saved to"),
         (DownloadBrowser, "Browser"),
+        (Persistence, "Persistence"),
+        (PersistenceCommand, "Command"),
+        (PersistenceTime, "Set up (UTC)"),
+        (PersistenceTimeSource, "Set-up time from"),
         (ExecutionTime, "Executed (UTC)"),
         (ExecutionPath, "Executed path"),
         (ExecutionSources, "Seen by"),
-        (Delay, "After")
+        (Delay, "After"),
+        (EarlierRun, "Also ran before (UTC)")
     };
 
     internal static void SetSource(Dictionary<string, object> fields, ActivityEvent source)

@@ -12,13 +12,15 @@ public sealed class HuntResult
 {
     public required IReadOnlyList<ActivityEvent> Detections { get; init; }
     public required int DownloadsExamined { get; init; }
+    /// <summary>Persistence entries (Run keys, services, tasks, Startup folders) whose program could be resolved.</summary>
+    public int PersistenceExamined { get; init; }
     public required int DuplicatesSkipped { get; init; }
     public required TimeSpan Elapsed { get; init; }
 }
 
 /// <summary>
 /// Front door for the built-in correlation hunts (UI and Agent), next to the Sigma scan. Hunts look across
-/// artifacts (browser downloads × executions) rather than at one event, and produce detection events with the
+/// artifacts (browser downloads or persistence entries × executions) rather than at one event, and produce detection events with the
 /// same rule fields as Sigma matches.
 /// </summary>
 public static class HuntRunner
@@ -41,7 +43,11 @@ public static class HuntRunner
         var existing = new HashSet<string>(events.Where(DetectionEvents.IsCorrelation).Select(DedupKey), StringComparer.Ordinal);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var found = DownloadExecutionHunt.Find(events, cancellationToken);
+        var persistence = PersistenceEvidence.FromEvents(events, cancellationToken);
+        var found = DownloadExecutionHunt.Find(events, cancellationToken)
+            .Concat(PersistenceExecutionHunt.Find(events, persistence, cancellationToken))
+            .OrderBy(d => d.Timestamp)
+            .ToList();
         var detections = new List<ActivityEvent>();
         var duplicates = 0;
         foreach (var detection in found)
@@ -56,6 +62,7 @@ public static class HuntRunner
         {
             Detections = detections,
             DownloadsExamined = events.Count(BrowserDownload.Is),
+            PersistenceExamined = persistence.Count,
             DuplicatesSkipped = duplicates,
             Elapsed = stopwatch.Elapsed
         };
@@ -64,8 +71,9 @@ public static class HuntRunner
     public static Dictionary<string, object?> BuildManifestEntry(HuntResult result) => new()
     {
         ["ranUtc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-        ["hunts"] = new[] { DownloadExecutionHunt.RuleId },
+        ["hunts"] = new[] { DownloadExecutionHunt.RuleId, PersistenceExecutionHunt.RuleId },
         ["downloadsExamined"] = result.DownloadsExamined,
+        ["persistenceEntriesExamined"] = result.PersistenceExamined,
         ["detections"] = result.Detections.Count,
         ["duplicatesSkipped"] = result.DuplicatesSkipped
     };
@@ -74,7 +82,7 @@ public static class HuntRunner
     {
         var sb = new StringBuilder();
         sb.AppendLine(FormattableString.Invariant(
-            $"Correlation hunts: {result.Detections.Count:N0} new detection(s) from {result.DownloadsExamined:N0} browser download(s)") +
+            $"Correlation hunts: {result.Detections.Count:N0} new detection(s) from {result.DownloadsExamined:N0} browser download(s) and {result.PersistenceExamined:N0} persistence entries") +
             (result.DuplicatesSkipped > 0 ? FormattableString.Invariant($" ({result.DuplicatesSkipped:N0} already present, not repeated)") : ""));
         foreach (var detection in result.Detections.Take(10))
             sb.AppendLine("  " + WinDFIR.Core.TextSanitizer.ForDisplay(detection.Summary, MaxSummaryLineLength));
@@ -89,6 +97,7 @@ public static class HuntRunner
     {
         string Text(string key) => DetectionRecord.FieldText(detection.Fields.GetValueOrDefault(key));
         return string.Join('\u001f', Text(SigmaScanner.FieldRuleId), Text(HuntFields.DownloadPath).ToLowerInvariant(),
-            Text(HuntFields.DownloadTime), Text(HuntFields.ExecutionTime));
+            Text(HuntFields.DownloadTime), Text(HuntFields.PersistenceCommand).ToLowerInvariant(), Text(HuntFields.PersistenceTime),
+            Text(HuntFields.ExecutionTime));
     }
 }

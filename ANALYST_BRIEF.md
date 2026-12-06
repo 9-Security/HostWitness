@@ -72,6 +72,7 @@ New in v1.5.0:
 - **Detections view:** Sigma and hunt hits triaged by rule, level, ATT&CK tactic/technique or host, with the source event one click away.
 - **Timeline View redesign:** activity-over-time chart with detection and anomaly markers, range selection, class legend, gap column.
 - **Correlation hunt — download-then-execute:** browser downloads (Chromium, Firefox) linked to later execution (Prefetch, BAM, process starts), including programs run from a downloaded archive; evidence chain in the Detections view.
+- **Correlation hunt — persistence-then-execute:** programs started by Run keys, services, scheduled tasks or Startup folders (outside the Windows/Program Files folders) that ran after the entry was set up, with how trustworthy the set-up time is (event log/TaskCache exact, key last-write approximate).
 
 ---
 
@@ -81,7 +82,7 @@ The items below are **planned strengthening targets** for future versions—not 
 
 ### P1 — High priority
 
-- **Analyst-first pivots / detection:** Sigma matching, a dedicated Detections view (triage by rule/level/ATT&CK tactic and technique/host, jump to the source event) and the first built-in correlation hunt, **download-then-execute** (browser download → execution, including programs run from a downloaded archive), now ship; next are **first execution after persistence** and **new dropped executables**.
+- **Analyst-first pivots / detection:** Sigma matching, a dedicated Detections view (triage by rule/level/ATT&CK tactic and technique/host, jump to the source event) and the first built-in correlation hunt, **download-then-execute** (browser download → execution, including programs run from a downloaded archive), and **persistence-then-execute** (persistence entry → its program ran) now ship; next is **new dropped executables**.
 - **Trusted distribution:** code signing from a recognized CA (open-source signing is planned) so released binaries no longer trigger the "unknown publisher" warning.
 
 ### P2 — Medium priority
