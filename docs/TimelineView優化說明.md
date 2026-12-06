@@ -27,6 +27,13 @@
 - 從 **Live Process** 選中程式後雙擊或右鍵「Show related events (Drill down)」會切換至 Timeline 並僅顯示該 Process 的 File/Registry/Network 等事件。
 - Timeline 顯示「Filtered by PID: xxx」與「Clear process filter」按鈕可還原全量時間軸。
 
+### 5. 時間軸分析視覺改版（2026-12-06）
+- **Activity over time** 圖表：各時段事件數的堆疊長條（依活動類別上色），Sigma 命中 ▲、異常 ◆；拖曳選取範圍、點長條放大、雙擊回全部；設定範圍後圖表放大並顯示範圍外筆數。
+- 類別圖例可點擊隱藏／顯示類別。
+- 清單：時間軸色點、跨日分隔、**Δ prev** 間隔欄（≥1 小時標出靜默期）、命中／異常列底色。
+- 不常用篩選收進 **More filters**；新增 **All time** 快捷；時間範圍以顯示時區計算（修正 Today／24h 以本機時間比對 UTC 的錯誤）。
+- 詳見 `使用說明.md` §4.1、`開發者說明.md` §3b。
+
 ## 🔍 驗證建議
 1.  **啟動程式**：執行 `Release\HostWitness.exe`。
 2.  **檢視 Timeline**：確認是否混和了瀏覽紀錄 (Browser) 與其他活動。
@@ -35,5 +42,5 @@
 
 ---
 
-**更新日期：** 2026-02-02（依目前狀態全文件同步；時區顯示見 Settings TimeZoneDisplay）
+**更新日期：** 2026-12-06（§5 時間軸分析視覺改版）；2026-02-02（依目前狀態全文件同步；時區顯示見 Settings TimeZoneDisplay）
 **狀態：** ✅ 已完成並編譯

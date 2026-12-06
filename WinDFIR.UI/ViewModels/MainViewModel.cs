@@ -11,13 +11,13 @@ namespace WinDFIR.UI.ViewModels;
 /// </summary>
 public sealed class MainViewModel : INotifyPropertyChanged
 {
-    /// <summary>Dynamic tab keys in TabControl order: Timeline, LiveStream, Process, LiveTcp.</summary>
-    public static readonly IReadOnlyList<string> DynamicTabKeys = new[] { "Timeline", "LiveStream", "Process", "LiveTcp" };
+    /// <summary>Dynamic (analysis) tab keys in TabControl order: Timeline, Detections, LiveStream, Process, LiveTcp.</summary>
+    public static readonly IReadOnlyList<string> DynamicTabKeys = new[] { "Timeline", "Detections", "LiveStream", "Process", "LiveTcp" };
 
     /// <summary>Static tab keys in TabControl order: SystemInfo, StaticProcess, RecentFiles, ...</summary>
     public static readonly IReadOnlyList<string> StaticTabKeys = new[]
     {
-        "SystemInfo", "StaticProcess", "RecentFiles", "Prefetch", "Amcache", "Autorun", "EventLog", "Detections", "Network", "BrowsingHistory", "MFT"
+        "SystemInfo", "StaticProcess", "RecentFiles", "Prefetch", "Amcache", "Autorun", "EventLog", "Network", "BrowsingHistory", "MFT"
     };
 
     private int _selectedDynamicTabIndex = -1;

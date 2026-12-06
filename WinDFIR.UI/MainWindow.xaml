@@ -93,6 +93,7 @@
                 </ControlTemplate>
             </TabControl.Template>
             <TabItem Header="Timeline View" Name="TimelineTab" Tag="Timeline" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
+            <TabItem Header="Detections" Name="DetectionsTab" Tag="Detections" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
             <TabItem Header="Live Stream" Name="LiveStreamTab" Tag="LiveStream" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
             <TabItem Header="Live Process" Name="ProcessTab" Tag="Process" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
             <TabItem Header="Live TCP View" Name="LiveTcpTab" Tag="LiveTcp" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
@@ -118,7 +119,6 @@
             <TabItem Header="Amcache" Name="AmcacheTab" Tag="Amcache" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Autorun" Name="AutorunTab" Tag="Autorun" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Event Log" Name="EventLogTab" Tag="EventLog" ContextMenu="{StaticResource StaticTabContextMenu}"/>
-            <TabItem Header="Detections" Name="DetectionsTab" Tag="Detections" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Netstat" Name="NetworkTab" Tag="Network" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Browsing History" Name="BrowsingHistoryTab" Tag="BrowsingHistory" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="MFT" Name="MftTab" Tag="MFT" ContextMenu="{StaticResource StaticTabContextMenu}"/>

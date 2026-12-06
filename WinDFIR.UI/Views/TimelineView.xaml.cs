@@ -25,7 +25,16 @@ public partial class TimelineView : UserControl
         _viewModel = new TimelineViewModel(index);
         DataContext = _viewModel;
         
-        TimelineDataGrid.ItemsSource = _viewModel.Events;
+        TimelineDataGrid.ItemsSource = _viewModel.Rows;
+
+        OverviewChart.RangeSelected += (start, end) => _viewModel.SetTimeRange(start, end);
+        OverviewChart.RangeCleared += () => _viewModel.ClearTimeRange();
+        // The range can change from the chart, quick-range buttons or a detection jump: mirror it in the pickers.
+        _viewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(TimelineViewModel.StartTime) or nameof(TimelineViewModel.EndTime))
+                SyncDatePickersFromViewModel();
+        };
     }
 
     public TimelineViewModel ViewModel => _viewModel;
@@ -53,7 +62,7 @@ public partial class TimelineView : UserControl
         _viewModel.FocusEvent(target, context);
         FilterTextBox.Clear();
         SyncDatePickersFromViewModel();
-        if (_viewModel.SelectedEvent is { } selected)
+        if (_viewModel.SelectedRow is { } selected)
         {
             // The grid may not have generated its rows yet right after the tab switch.
             Dispatcher.BeginInvoke(() => TimelineDataGrid.ScrollIntoView(selected),
@@ -131,6 +140,8 @@ public partial class TimelineView : UserControl
             _suppressDateChanged = false;
         }
     }
+
+    private void TimeRangeAll_Click(object sender, RoutedEventArgs e) => _viewModel.ClearTimeRange();
 
     private void TimeRangeToday_Click(object sender, RoutedEventArgs e)
     {
@@ -210,7 +221,7 @@ public partial class TimelineView : UserControl
 
     private void TimelineDataGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (TimelineDataGrid.SelectedItem is ActivityEvent selectedEvent)
+        if (TimelineDataGrid.SelectedItem is TimelineRow { Event: var selectedEvent })
         {
             var details = new StringBuilder();
             details.AppendLine($"Category: {selectedEvent.Category}");

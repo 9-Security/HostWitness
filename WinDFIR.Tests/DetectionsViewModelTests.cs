@@ -127,8 +127,9 @@ public class DetectionsViewModelTests
 
         Assert.Equal("", vm.FilterText);
         Assert.False(vm.HasProcessFilter);
-        Assert.Equal(target.Timestamp.AddMinutes(-5), vm.StartTime);
-        Assert.Equal(target.Timestamp.AddMinutes(5), vm.EndTime);
+        // The range is in display time (local or UTC, per settings), like the grid and the date pickers.
+        Assert.Equal(vm.ToDisplay(target.Timestamp).AddMinutes(-5), vm.StartTime);
+        Assert.Equal(vm.ToDisplay(target.Timestamp).AddMinutes(5), vm.EndTime);
         Assert.Equal(2, vm.Events.Count);
         Assert.Same(target, vm.SelectedEvent);
     }
@@ -136,7 +137,8 @@ public class DetectionsViewModelTests
     [Fact]
     public void TimelineFocusEvent_ClampsAtDateTimeLimits()
     {
-        var early = Event(Sysmon, 1) with { Timestamp = DateTime.MinValue.AddSeconds(1) };
+        // Unspecified kind: shown as-is in both display modes, so the clamp is what is tested.
+        var early = Event(Sysmon, 1) with { Timestamp = DateTime.SpecifyKind(DateTime.MinValue.AddSeconds(1), DateTimeKind.Unspecified) };
         var vm = new TimelineViewModel(new SnapshotActivityIndex(new[] { early }));
 
         vm.FocusEvent(early, TimeSpan.FromMinutes(5));

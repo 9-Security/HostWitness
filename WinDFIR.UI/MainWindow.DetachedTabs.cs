@@ -44,6 +44,7 @@ public partial class MainWindow
     private string? GetSelectedDynamicTabKey()
     {
         if (DynamicTabControl?.SelectedItem == TimelineTab) return "Timeline";
+        if (DynamicTabControl?.SelectedItem == DetectionsTab) return "Detections";
         if (DynamicTabControl?.SelectedItem == LiveStreamTab) return "LiveStream";
         if (DynamicTabControl?.SelectedItem == ProcessTab) return "Process";
         if (DynamicTabControl?.SelectedItem == LiveTcpTab) return "LiveTcp";
@@ -55,6 +56,7 @@ public partial class MainWindow
         return key switch
         {
             "Timeline" => "Timeline View",
+            "Detections" => "Detections",
             "LiveStream" => "Live Stream",
             "Process" => "Live Process",
             "LiveTcp" => "Live TCP View",
@@ -202,6 +204,7 @@ public partial class MainWindow
         return key switch
         {
             "Timeline" => TimelineTab,
+            "Detections" => DetectionsTab,
             "LiveStream" => LiveStreamTab,
             "Process" => ProcessTab,
             "LiveTcp" => LiveTcpTab,
@@ -218,7 +221,6 @@ public partial class MainWindow
         if (StaticTabControl?.SelectedItem == AmcacheTab) return "Amcache";
         if (StaticTabControl?.SelectedItem == AutorunTab) return "Autorun";
         if (StaticTabControl?.SelectedItem == EventLogTab) return "EventLog";
-        if (StaticTabControl?.SelectedItem == DetectionsTab) return "Detections";
         if (StaticTabControl?.SelectedItem == NetworkTab) return "Network";
         if (StaticTabControl?.SelectedItem == BrowsingHistoryTab) return "BrowsingHistory";
         if (StaticTabControl?.SelectedItem == MftTab) return "MFT";
@@ -236,7 +238,6 @@ public partial class MainWindow
             "Amcache" => "Amcache",
             "Autorun" => "Autorun",
             "EventLog" => "Event Log",
-            "Detections" => "Detections",
             "Network" => "Netstat",
             "BrowsingHistory" => "Browsing History",
             "MFT" => "MFT",
@@ -259,7 +260,6 @@ public partial class MainWindow
             "Amcache" => AmcacheTab,
             "Autorun" => AutorunTab,
             "EventLog" => EventLogTab,
-            "Detections" => DetectionsTab,
             "Network" => NetworkTab,
             "BrowsingHistory" => BrowsingHistoryTab,
             "MFT" => MftTab,

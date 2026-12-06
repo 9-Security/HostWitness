@@ -162,6 +162,7 @@ public partial class MainWindow : Window
         
         // Register views with registry (decouples view/detach state for future Docking; TECH_DEBT sections 2 and 4)
         _viewRegistry.RegisterDynamicView("Timeline", timelineView);
+        _viewRegistry.RegisterDynamicView("Detections", detectionsView);
         _viewRegistry.RegisterDynamicView("Process", processView);
         _viewRegistry.RegisterDynamicView("LiveStream", liveStreamView);
         _viewRegistry.RegisterDynamicView("LiveTcp", liveTcpView);
@@ -172,7 +173,6 @@ public partial class MainWindow : Window
         _viewRegistry.RegisterStaticView("Amcache", amcacheView);
         _viewRegistry.RegisterStaticView("Autorun", autorunView);
         _viewRegistry.RegisterStaticView("EventLog", eventLogView);
-        _viewRegistry.RegisterStaticView("Detections", detectionsView);
         _viewRegistry.RegisterStaticView("Network", networkView);
         _viewRegistry.RegisterStaticView("BrowsingHistory", browsingHistoryView);
         _viewRegistry.RegisterStaticView("MFT", mftView);
@@ -270,7 +270,7 @@ public partial class MainWindow : Window
     private AmcacheView? AmcacheViewControl => _viewRegistry.GetStaticView("Amcache") as AmcacheView;
     private AutorunView? AutorunViewControl => _viewRegistry.GetStaticView("Autorun") as AutorunView;
     private EventLogView? EventLogViewControl => _viewRegistry.GetStaticView("EventLog") as EventLogView;
-    private DetectionsView? DetectionsViewControl => _viewRegistry.GetStaticView("Detections") as DetectionsView;
+    private DetectionsView? DetectionsViewControl => _viewRegistry.GetDynamicView("Detections") as DetectionsView;
     private NetworkView? NetworkViewControl => _viewRegistry.GetStaticView("Network") as NetworkView;
     private LiveStreamView? LiveStreamViewControl => _viewRegistry.GetDynamicView("LiveStream") as LiveStreamView;
     private BrowsingHistoryView? BrowsingHistoryViewControl => _viewRegistry.GetStaticView("BrowsingHistory") as BrowsingHistoryView;
@@ -326,6 +326,7 @@ public partial class MainWindow : Window
             UpdateDrillDownMenuItemState();
 
             if (DynamicTabControl.SelectedItem == TimelineTab) TimelineViewControl?.Refresh();
+            else if (DynamicTabControl.SelectedItem == DetectionsTab) DetectionsViewControl?.Refresh();
             else if (DynamicTabControl.SelectedItem == ProcessTab) ProcessViewControl?.Refresh();
             else if (DynamicTabControl.SelectedItem == LiveTcpTab) LiveTcpViewControl?.Refresh();
             else if (DynamicTabControl.SelectedItem == LiveStreamTab)
@@ -361,7 +362,6 @@ public partial class MainWindow : Window
             else if (StaticTabControl.SelectedItem == AmcacheTab) AmcacheViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == AutorunTab) AutorunViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == EventLogTab) EventLogViewControl?.Refresh();
-            else if (StaticTabControl.SelectedItem == DetectionsTab) DetectionsViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == NetworkTab) NetworkViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == BrowsingHistoryTab) BrowsingHistoryViewControl?.Refresh();
         }

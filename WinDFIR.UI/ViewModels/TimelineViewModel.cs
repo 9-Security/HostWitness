@@ -8,6 +8,7 @@ using System.Text.Json;
 using WinDFIR.Core.Entities;
 using WinDFIR.Core.Index;
 using WinDFIR.Core.Settings;
+using WinDFIR.Core.Timeline;
 
 namespace WinDFIR.UI.ViewModels;
 
@@ -28,9 +29,11 @@ public class TimelineViewModel : BaseViewModel
     public TimelineViewModel(IActivityIndex index)
     {
         _index = index ?? throw new ArgumentNullException(nameof(index));
-        Events = new ObservableCollection<ActivityEvent>();
+        Events = _events = new BulkObservableCollection<ActivityEvent>();
         var settings = HostWitnessSettings.Load();
         _useUtcDisplay = string.Equals(settings.Ui?.TimeZoneDisplay?.Trim(), "UTC", StringComparison.OrdinalIgnoreCase);
+        foreach (var group in TimelineGroups.Series.Append(TimelineGroup.Detection).Append(TimelineGroup.Anomaly))
+            LegendItems.Add(new TimelineLegendItem(group, Refresh));
     }
 
     private readonly bool _useUtcDisplay;
@@ -38,7 +41,46 @@ public class TimelineViewModel : BaseViewModel
     /// <summary>When true, timestamps are shown in UTC; otherwise in local time.</summary>
     public bool UseUtcDisplay => _useUtcDisplay;
 
+    /// <summary>Events currently listed, newest first (what the exports write).</summary>
     public ObservableCollection<ActivityEvent> Events { get; }
+
+    /// <summary>The listed events with their timeline layout data; the grid binds to this.</summary>
+    public BulkObservableCollection<TimelineRow> Rows { get; } = new();
+
+    /// <summary>Legend chips (series groups, then the Detection and Anomaly markers) with counts and visibility.</summary>
+    public ObservableCollection<TimelineLegendItem> LegendItems { get; } = new();
+
+    private readonly BulkObservableCollection<ActivityEvent> _events;
+    private TimelineHistogram? _histogram;
+    private string _rangeSummary = string.Empty;
+    private Dictionary<ActivityEvent, TimelineRow> _rowByEvent = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Overview chart data: matching events over time, ignoring the time range (which it highlights).</summary>
+    public TimelineHistogram? Histogram
+    {
+        get => _histogram;
+        private set => SetProperty(ref _histogram, value);
+    }
+
+    /// <summary>e.g. "1,234 of 98,765 events · 2026-12-05 21:01:14 → 21:11:14".</summary>
+    public string RangeSummary
+    {
+        get => _rangeSummary;
+        private set => SetProperty(ref _rangeSummary, value);
+    }
+
+    /// <summary>The grid's selection; mirrors <see cref="SelectedEvent"/>.</summary>
+    public TimelineRow? SelectedRow
+    {
+        get => _selectedEvent is null ? null : _rowByEvent.GetValueOrDefault(_selectedEvent);
+        set => SelectedEvent = value?.Event;
+    }
+
+    /// <summary>Converts an event timestamp to the clock the Timeline shows (UTC or local), like TimeZoneDisplayConverter.</summary>
+    public DateTime ToDisplay(DateTime timestamp) =>
+        _useUtcDisplay ? timestamp : timestamp.Kind == DateTimeKind.Utc ? timestamp.ToLocalTime() : timestamp;
+
+    private DateTime DisplayNow => _useUtcDisplay ? DateTime.UtcNow : DateTime.Now;
 
     public DateTime? StartTime
     {
@@ -124,7 +166,11 @@ public class TimelineViewModel : BaseViewModel
     public ActivityEvent? SelectedEvent
     {
         get => _selectedEvent;
-        set => SetProperty(ref _selectedEvent, value);
+        set
+        {
+            if (SetProperty(ref _selectedEvent, value))
+                OnPropertyChanged(nameof(SelectedRow));
+        }
     }
 
     /// <summary>When set, timeline shows only events for this process (drill-down from Live Process).</summary>
@@ -140,99 +186,154 @@ public class TimelineViewModel : BaseViewModel
 
     public bool HasProcessFilter => _filterByProcessKey.HasValue;
 
+    /// <summary>
+    /// Rebuilds the list, legend counts and overview chart in one pass. Start/End are in display time
+    /// (<see cref="ToDisplay"/>), so "Today" and the date pickers mean the analyst's clock, not raw UTC.
+    /// The text and category filters apply to the chart too; the time range only selects which rows are listed.
+    /// </summary>
     public void Refresh()
     {
-        // Capture selection
         var currentSelection = _selectedEvent;
-        Func<ActivityEvent, bool>? isMatch = null;
-        if (currentSelection != null)
-        {
-            var t = currentSelection.Timestamp;
-            var s = currentSelection.Summary;
-            isMatch = e => e.Timestamp == t && e.Summary == s;
-        }
-
-        Events.Clear();
-
         var start = _startTime ?? DateTime.MinValue;
         var end = _endTime ?? DateTime.MaxValue;
 
-        IEnumerable<ActivityEvent> events;
-        if (_filterByProcessKey.HasValue)
-        {
-            events = _index.GetEventsByProcess(_filterByProcessKey.Value);
-            // Optionally restrict to time range
-            events = events.Where(e => e.Timestamp >= start && e.Timestamp <= end);
-        }
-        else
-        {
-            events = _index.GetEventsByTimeRange(start, end);
-        }
+        var matched = ApplyFilters(_filterByProcessKey.HasValue
+            ? _index.GetEventsByProcess(_filterByProcessKey.Value)
+            : _index.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue));
 
-        // Apply full-text search if provided
-        if (!string.IsNullOrWhiteSpace(_filterText))
+        var counts = new int[LegendItems.Count];
+        var hidden = new HashSet<TimelineGroup>(LegendItems.Where(l => !l.IsVisible).Select(l => l.Group));
+        var points = new List<(DateTime Time, TimelineGroup Group)>();
+        var rows = new List<TimelineRow>();
+        foreach (var activityEvent in matched)
         {
-            var filterLower = _filterText.ToLowerInvariant();
-            events = events.Where(e =>
-                e.Summary?.ToLowerInvariant().Contains(filterLower) == true ||
-                e.Category.ToLowerInvariant().Contains(filterLower) ||
-                e.Action.ToLowerInvariant().Contains(filterLower) ||
-                e.Fields.Values.Any(v => v?.ToString()?.ToLowerInvariant().Contains(filterLower) == true));
+            var group = TimelineGroups.Classify(activityEvent);
+            counts[LegendIndex(group)]++;
+            if (hidden.Contains(group))
+                continue;
+            var display = ToDisplay(activityEvent.Timestamp);
+            points.Add((display, group));
+            if (display >= start && display <= end)
+                rows.Add(new TimelineRow(activityEvent, display, group));
         }
 
-        // Apply Category filter
-        if (!string.IsNullOrWhiteSpace(_filterCategory))
-        {
-            var cat = _filterCategory.Trim().ToLowerInvariant();
-            events = events.Where(e => e.Category?.ToLowerInvariant().Contains(cat) == true);
-        }
+        rows.Sort((a, b) => b.DisplayTime.CompareTo(a.DisplayTime));
+        TimelineRow.Annotate(rows);
+        _rowByEvent = new Dictionary<ActivityEvent, TimelineRow>(rows.Count, ReferenceEqualityComparer.Instance);
+        foreach (var row in rows)
+            _rowByEvent[row.Event] = row;
 
-        // Apply Action filter
-        if (!string.IsNullOrWhiteSpace(_filterAction))
-        {
-            var act = _filterAction.Trim().ToLowerInvariant();
-            events = events.Where(e => e.Action?.ToLowerInvariant().Contains(act) == true);
-        }
+        _events.ReplaceAll(rows.Select(r => r.Event));
+        Rows.ReplaceAll(rows);
+        for (var i = 0; i < LegendItems.Count; i++)
+            LegendItems[i].Count = counts[i];
+        var (zoomStart, zoomEnd) = ChartZoom();
+        Histogram = TimelineHistogram.Build(points, domainStart: zoomStart, domainEnd: zoomEnd);
+        RangeSummary = FormatRangeSummary(rows.Count, points.Count);
 
-        // Apply Process name filter (SubjectProcess string or Summary)
-        if (!string.IsNullOrWhiteSpace(_filterProcessName))
-        {
-            var pn = _filterProcessName.Trim().ToLowerInvariant();
-            events = events.Where(e =>
-                (e.SubjectProcess.HasValue && e.SubjectProcess.Value.ToString().ToLowerInvariant().Contains(pn)) ||
-                (e.Summary?.ToLowerInvariant().Contains(pn) == true));
-        }
-
-        // Apply Path filter (ObjectFile path or Summary)
-        if (!string.IsNullOrWhiteSpace(_filterPath))
-        {
-            var path = _filterPath.Trim().ToLowerInvariant();
-            events = events.Where(e =>
-                (e.ObjectFile.HasValue && e.ObjectFile.Value.Path?.ToLowerInvariant().Contains(path) == true) ||
-                (e.ObjectFile.HasValue && e.ObjectFile.Value.ToString().ToLowerInvariant().Contains(path)) ||
-                (e.Summary?.ToLowerInvariant().Contains(path) == true));
-        }
-
-        // Order by timestamp desc (History usually newest first, LastActivityView is newest first)
-        var sortedEvents = events.OrderByDescending(e => e.Timestamp).ToList();
-
+        // Keep the selection: the same instance if still listed, else an equal event (timestamp + summary).
         ActivityEvent? newSelection = null;
-
-        foreach (var evt in sortedEvents)
+        if (currentSelection is not null)
         {
-            Events.Add(evt);
-            if (isMatch != null && newSelection == null && isMatch(evt))
-            {
-                newSelection = evt;
-            }
+            newSelection = _rowByEvent.ContainsKey(currentSelection)
+                ? currentSelection
+                : rows.FirstOrDefault(r => r.Event.Timestamp == currentSelection.Timestamp && r.Event.Summary == currentSelection.Summary)?.Event;
         }
-
-        if (newSelection != null)
-        {
-            SelectedEvent = newSelection;
-        }
+        _selectedEvent = null; // the grid's Reset cleared it; re-raise so the grid shows the kept row
+        SelectedEvent = newSelection;
 
         OnPropertyChanged(nameof(IsEmpty));
+    }
+
+    /// <summary>
+    /// With a closed time range the chart zooms to it plus 25% context on each side, so selecting a range on the
+    /// chart drills down step by step; with no (or a half-open) range it shows all time.
+    /// </summary>
+    private (DateTime? Start, DateTime? End) ChartZoom()
+    {
+        if (_startTime is not { } start || _endTime is not { } end || end <= start)
+            return (null, null);
+        var pad = TimeSpan.FromTicks(Math.Max((end - start).Ticks / 4, TimeSpan.TicksPerMinute));
+        var from = start - DateTime.MinValue > pad ? start - pad : DateTime.MinValue;
+        var to = DateTime.MaxValue - end > pad ? end + pad : DateTime.MaxValue;
+        return (from, to);
+    }
+
+    private int LegendIndex(TimelineGroup group)
+    {
+        for (var i = 0; i < LegendItems.Count; i++)
+        {
+            if (LegendItems[i].Group == group)
+                return i;
+        }
+        return LegendIndex(TimelineGroup.Other);
+    }
+
+    private string FormatRangeSummary(int listed, int matchedTotal)
+    {
+        var text = $"{listed:N0} of {matchedTotal:N0} events";
+        if (_startTime is null && _endTime is null)
+            return text + " · all time";
+        string Format(DateTime? value) => value is null ? "…" : value.Value.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        return $"{text} · {Format(_startTime)} → {Format(_endTime)}";
+    }
+
+    /// <summary>Text, category, action, process-name and path filters (everything except time and group).</summary>
+    private IEnumerable<ActivityEvent> ApplyFilters(IEnumerable<ActivityEvent> events)
+    {
+        if (!string.IsNullOrWhiteSpace(_filterText))
+        {
+            var needle = _filterText.Trim();
+            bool Has(string? value) => value?.Contains(needle, StringComparison.OrdinalIgnoreCase) == true;
+            events = events.Where(e => Has(e.Summary) || Has(e.Category) || Has(e.Action) || e.Fields.Values.Any(v => Has(v?.ToString())));
+        }
+        if (!string.IsNullOrWhiteSpace(_filterCategory))
+        {
+            var category = _filterCategory.Trim();
+            events = events.Where(e => e.Category?.Contains(category, StringComparison.OrdinalIgnoreCase) == true);
+        }
+        if (!string.IsNullOrWhiteSpace(_filterAction))
+        {
+            var action = _filterAction.Trim();
+            events = events.Where(e => e.Action?.Contains(action, StringComparison.OrdinalIgnoreCase) == true);
+        }
+        if (!string.IsNullOrWhiteSpace(_filterProcessName))
+        {
+            var process = _filterProcessName.Trim();
+            events = events.Where(e =>
+                (e.SubjectProcess.HasValue && e.SubjectProcess.Value.ToString().Contains(process, StringComparison.OrdinalIgnoreCase)) ||
+                e.Summary?.Contains(process, StringComparison.OrdinalIgnoreCase) == true);
+        }
+        if (!string.IsNullOrWhiteSpace(_filterPath))
+        {
+            var path = _filterPath.Trim();
+            events = events.Where(e =>
+                (e.ObjectFile.HasValue && (e.ObjectFile.Value.Path?.Contains(path, StringComparison.OrdinalIgnoreCase) == true ||
+                                           e.ObjectFile.Value.ToString().Contains(path, StringComparison.OrdinalIgnoreCase))) ||
+                e.Summary?.Contains(path, StringComparison.OrdinalIgnoreCase) == true);
+        }
+        return events;
+    }
+
+    /// <summary>Sets both ends of the time range (display time) with one refresh; null clears that end.</summary>
+    public void SetTimeRange(DateTime? start, DateTime? end)
+    {
+        _startTime = start;
+        _endTime = end;
+        OnPropertyChanged(nameof(StartTime));
+        OnPropertyChanged(nameof(EndTime));
+        Refresh();
+    }
+
+    /// <summary>Shows every matching event regardless of time.</summary>
+    public void ClearTimeRange() => SetTimeRange(null, null);
+
+    /// <summary>Shows every activity group again (legend chips all ticked).</summary>
+    public void ShowAllGroups()
+    {
+        foreach (var item in LegendItems)
+            item.ResetVisible();
+        Refresh();
     }
 
     /// <summary>True when current filter result has no events. For empty-state UI.</summary>
@@ -257,7 +358,7 @@ public class TimelineViewModel : BaseViewModel
     public void FocusEvent(ActivityEvent target, TimeSpan context)
     {
         ArgumentNullException.ThrowIfNull(target);
-        var at = target.Timestamp;
+        var at = ToDisplay(target.Timestamp);
         _startTime = at - DateTime.MinValue > context ? at - context : DateTime.MinValue;
         _endTime = DateTime.MaxValue - at > context ? at + context : DateTime.MaxValue;
         _filterText = string.Empty;
@@ -266,6 +367,8 @@ public class TimelineViewModel : BaseViewModel
         _filterProcessName = string.Empty;
         _filterPath = string.Empty;
         _filterByProcessKey = null;
+        foreach (var item in LegendItems)
+            item.ResetVisible();
         foreach (var name in new[]
                  {
                      nameof(StartTime), nameof(EndTime), nameof(FilterText), nameof(FilterCategory), nameof(FilterAction),
@@ -311,25 +414,22 @@ public class TimelineViewModel : BaseViewModel
     /// <summary>Set time range to today (local midnight to end of day).</summary>
     public void SetTimeRangeToday()
     {
-        var now = DateTime.Now;
-        StartTime = now.Date;
-        EndTime = now.Date.AddDays(1).AddTicks(-1);
+        var now = DisplayNow;
+        SetTimeRange(now.Date, now.Date.AddDays(1).AddTicks(-1));
     }
 
     /// <summary>Set time range to last 24 hours from now.</summary>
     public void SetTimeRangeLast24Hours()
     {
-        var now = DateTime.Now;
-        EndTime = now;
-        StartTime = now.AddHours(-24);
+        var now = DisplayNow;
+        SetTimeRange(now.AddHours(-24), now);
     }
 
     /// <summary>Set time range to last 7 days from now.</summary>
     public void SetTimeRangeLast7Days()
     {
-        var now = DateTime.Now;
-        EndTime = now;
-        StartTime = now.AddDays(-7);
+        var now = DisplayNow;
+        SetTimeRange(now.AddDays(-7), now);
     }
 
     /// <summary>Suggested export filename including date range when StartTime/EndTime are set (e.g. timeline_2025-03-01_2025-03-05.csv).</summary>
@@ -426,6 +526,10 @@ public class TimelineViewModel : BaseViewModel
         _filterByProcessKey = null;
         SelectedEvent = null;
         Events.Clear();
+        Rows.Clear();
+        _rowByEvent = new Dictionary<ActivityEvent, TimelineRow>(ReferenceEqualityComparer.Instance);
+        Histogram = null;
+        RangeSummary = string.Empty;
         OnPropertyChanged(nameof(StartTime));
         OnPropertyChanged(nameof(EndTime));
         OnPropertyChanged(nameof(FilterText));

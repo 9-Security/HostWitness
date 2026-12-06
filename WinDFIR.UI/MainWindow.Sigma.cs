@@ -63,8 +63,8 @@ public partial class MainWindow
                     : ""),
                 "Sigma Detection Scan", MessageBoxButton.OK,
                 result.Detections.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
-            if (result.Detections.Count > 0 && StaticTabControl != null)
-                StaticTabControl.SelectedItem = DetectionsTab;
+            if (result.Detections.Count > 0 && DynamicTabControl != null)
+                DynamicTabControl.SelectedItem = DetectionsTab;
         }
         catch (Exception ex)
         {
