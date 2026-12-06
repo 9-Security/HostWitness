@@ -148,6 +148,28 @@ public partial class MainWindow
         // snapshot would wrongly clear a previously saved session). Empty live timeline still clears, by design.
         var current = _index;
 
+        // Ask instead of always saving: a live run collects events within seconds, so an automatic save made
+        // every launch offer a restore. Declining also removes the previously saved session, so it stops asking.
+        var hasEvents = current.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue).Any();
+        var answer = hasEvents
+            ? MessageBox.Show(
+                this,
+                "Save this session so it can be restored the next time HostWitness starts?\n\n" +
+                "Yes: save it.\n" +
+                "No: do not save, and remove any previously saved session.\n" +
+                "Cancel: keep HostWitness open.",
+                "Save session",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Question)
+            : MessageBoxResult.None;
+        var sessionAction = DecideSessionCloseAction(hasEvents, answer);
+        if (sessionAction == SessionCloseAction.KeepOpen)
+        {
+            e.Cancel = true;
+            _dynamicViewsRefreshTimer?.Start();
+            return;
+        }
+
         e.Cancel = true;
         _isSavingSessionOnClose = true;
         try
@@ -181,7 +203,7 @@ public partial class MainWindow
             }
 
             var folder = SessionPersistence.GetDefaultSessionFolder();
-            if (current.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue).Any())
+            if (sessionAction == SessionCloseAction.Save)
                 await SessionPersistence.SaveAsync(current, folder);
             else
                 SessionPersistence.ClearSavedSession(folder);
@@ -199,6 +221,31 @@ public partial class MainWindow
             Close();
         }
     }
+    internal enum SessionCloseAction
+    {
+        /// <summary>Save the live timeline as the session offered for restore at next start.</summary>
+        Save,
+
+        /// <summary>Remove any saved session (nothing to restore next time).</summary>
+        Clear,
+
+        /// <summary>The analyst cancelled closing.</summary>
+        KeepOpen
+    }
+
+    /// <summary>
+    /// What closing does with the session. An empty timeline clears it (no stale evidence offered for restore);
+    /// otherwise the analyst's answer decides, and only an explicit Yes saves.
+    /// </summary>
+    internal static SessionCloseAction DecideSessionCloseAction(bool hasEvents, MessageBoxResult answer) =>
+        !hasEvents ? SessionCloseAction.Clear
+        : answer switch
+        {
+            MessageBoxResult.Yes => SessionCloseAction.Save,
+            MessageBoxResult.Cancel => SessionCloseAction.KeepOpen,
+            _ => SessionCloseAction.Clear
+        };
+
     private void LogProviderLifecycleExceptions(string context, IReadOnlyCollection<Exception> exceptions)
     {
         foreach (var exception in exceptions)
