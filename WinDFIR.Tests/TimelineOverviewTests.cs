@@ -260,9 +260,10 @@ public class TimelineOverviewTests
         vm.FilterText = "File";                                                       // filter change: re-read
         Assert.Equal(scans + 1, vm.ClassificationScans);
 
-        index.AddEvent(Ev("File", T0.AddMinutes(1)));                                 // index change: re-read
+        index.AddEvent(Ev("File", T0.AddMinutes(1)));                                 // live add: only the new event
         vm.Refresh();
-        Assert.Equal(scans + 2, vm.ClassificationScans);
+        Assert.Equal(scans + 1, vm.ClassificationScans);
+        Assert.Equal(1, vm.IncrementalUpdates);
         Assert.Equal(2, vm.Rows.Count);
     }
 

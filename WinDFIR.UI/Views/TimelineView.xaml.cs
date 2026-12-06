@@ -39,9 +39,39 @@ public partial class TimelineView : UserControl
 
     public TimelineViewModel ViewModel => _viewModel;
 
+    /// <summary>
+    /// Live tick. At the top the grid follows the newest events; scrolled down, the first visible row stays first,
+    /// so new events listed above it do not push what the analyst is reading out of view.
+    /// </summary>
     public void Refresh()
     {
+        var scroller = FindScrollViewer(TimelineDataGrid);
+        TimelineRow? anchor = null;
+        // Item scrolling (the DataGrid default): the vertical offset is the index of the first visible row.
+        if (scroller is { VerticalOffset: >= 1 } && (int)scroller.VerticalOffset < _viewModel.Rows.Count)
+            anchor = _viewModel.Rows[(int)scroller.VerticalOffset];
+
         _viewModel.Refresh();
+
+        if (anchor is not null && scroller is not null)
+        {
+            var at = _viewModel.Rows.IndexOf(anchor); // -1 when the row left the list (evicted)
+            if (at >= 0 && at != (int)scroller.VerticalOffset)
+                scroller.ScrollToVerticalOffset(at);
+        }
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer viewer)
+                return viewer;
+            if (FindScrollViewer(child) is { } nested)
+                return nested;
+        }
+        return null;
     }
 
     /// <summary>Switch timeline to a snapshot index (e.g. after Open Snapshot).</summary>

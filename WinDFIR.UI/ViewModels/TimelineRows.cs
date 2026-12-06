@@ -61,10 +61,17 @@ public sealed class TimelineRow
     /// <summary>First (newest) row of its calendar day in the newest-first list.</summary>
     public bool IsNewDay { get; internal set; }
 
-    /// <summary>Time since the previous (older) event, e.g. "+3m 05s"; empty for the oldest row.</summary>
-    public string GapText { get; internal set; } = "";
+    /// <summary>Time since the previous (older) event; null for the oldest row.</summary>
+    public TimeSpan? Gap { get; internal set; }
+
+    /// <summary>Time since the previous (older) event, e.g. "+3m 05s"; empty for the oldest row. Formatted when
+    /// shown (only rows on screen), not for every row on each live refresh.</summary>
+    public string GapText => Gap is { } gap ? FormatGap(gap) : "";
 
     public bool IsLongGap { get; internal set; }
+
+    /// <summary>Set when the row's event left the index (eviction), until the next merge drops it.</summary>
+    internal bool IsRemoved { get; set; }
     public bool IsDetection => Group == TimelineGroup.Detection;
     public bool IsAnomaly => Group == TimelineGroup.Anomaly;
 
@@ -83,12 +90,35 @@ public sealed class TimelineRow
             if (i + 1 < newestFirst.Count)
             {
                 var gap = row.DisplayTime - newestFirst[i + 1].DisplayTime;
-                row.GapText = FormatGap(gap);
+                row.Gap = gap;
                 row.IsLongGap = gap >= LongGap;
             }
             else
             {
-                row.GapText = "";
+                row.Gap = null;
+                row.IsLongGap = false;
+            }
+        }
+    }
+
+    /// <summary>Like <see cref="Annotate"/> for the given positions only (after a live merge).</summary>
+    public static void AnnotateAt(IReadOnlyList<TimelineRow> newestFirst, IEnumerable<int> positions)
+    {
+        foreach (var i in positions)
+        {
+            if (i < 0 || i >= newestFirst.Count)
+                continue;
+            var row = newestFirst[i];
+            row.IsNewDay = i == 0 || row.DisplayTime.Date != newestFirst[i - 1].DisplayTime.Date;
+            if (i + 1 < newestFirst.Count)
+            {
+                var gap = row.DisplayTime - newestFirst[i + 1].DisplayTime;
+                row.Gap = gap;
+                row.IsLongGap = gap >= LongGap;
+            }
+            else
+            {
+                row.Gap = null;
                 row.IsLongGap = false;
             }
         }

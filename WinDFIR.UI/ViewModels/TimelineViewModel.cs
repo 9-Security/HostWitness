@@ -190,32 +190,57 @@ public class TimelineViewModel : BaseViewModel
     /// Rebuilds the list, legend counts and overview chart in one pass. Start/End are in display time
     /// (<see cref="ToDisplay"/>), so "Today" and the date pickers mean the analyst's clock, not raw UTC.
     /// The text and category filters apply to the chart too; the time range only selects which rows are listed.
+    /// On a live index a refresh is incremental: with nothing new it does nothing (the grid keeps its state), and
+    /// otherwise only new and evicted events are applied to the sorted rows; a filter, range or legend change, or a
+    /// cleared index, rebuilds everything.
     /// </summary>
     public void Refresh()
     {
         var currentSelection = _selectedEvent;
         var start = _startTime ?? DateTime.MinValue;
         var end = _endTime ?? DateTime.MaxValue;
-
-        var counts = new int[LegendItems.Count];
         var hidden = new HashSet<TimelineGroup>(LegendItems.Where(l => !l.IsVisible).Select(l => l.Group));
-        var points = new List<(DateTime Time, TimelineGroup Group)>();
-        var rows = new List<TimelineRow>();
-        foreach (var (activityEvent, display, group) in ClassifiedEvents())
-        {
-            counts[LegendIndex(group)]++;
-            if (hidden.Contains(group))
-                continue;
-            points.Add((display, group));
-            if (display >= start && display <= end)
-                rows.Add(new TimelineRow(activityEvent, display, group));
-        }
+        var viewKey = new ViewKey(start, end, string.Join(",", hidden.OrderBy(g => g)));
 
-        rows.Sort((a, b) => b.DisplayTime.CompareTo(a.DisplayTime));
-        TimelineRow.Annotate(rows);
-        _rowByEvent = new Dictionary<ActivityEvent, TimelineRow>(rows.Count, ReferenceEqualityComparer.Instance);
-        foreach (var row in rows)
-            _rowByEvent[row.Event] = row;
+        var delta = SyncClassified();
+        var viewChanged = _viewKey != viewKey;
+        if (!delta.Reloaded && !viewChanged && delta.Added.Count == 0 && delta.Removed.Count == 0)
+            return; // live tick with nothing new: leave the grid, chart and selection alone
+        _viewKey = viewKey;
+
+        bool InView(Classified c) => !hidden.Contains(c.Group) && c.Display >= start && c.Display <= end;
+        List<int>? dirty = null; // null: annotate every row
+        if (delta.Reloaded || viewChanged)
+        {
+            _rows = _classified.Where(InView).Select(c => new TimelineRow(c.Event, c.Display, c.Group)).ToList();
+            _rows.Sort(NewestFirst);
+            _rowByEvent = new Dictionary<ActivityEvent, TimelineRow>(_rows.Count, ReferenceEqualityComparer.Instance);
+            foreach (var row in _rows)
+                _rowByEvent[row.Event] = row;
+        }
+        else
+        {
+            dirty = ApplyRowDelta(delta, InView);
+        }
+        var rows = _rows;
+        if (dirty is null)
+            TimelineRow.Annotate(rows);
+        else
+            TimelineRow.AnnotateAt(rows, dirty);
+
+        var byGroup = new int[(int)TimelineGroup.Anomaly + 1];
+        var points = _points; // reused: rebuilt on every change, so allocating it each tick is pure garbage
+        points.Clear();
+        var anyHidden = hidden.Count > 0;
+        foreach (var c in _classified)
+        {
+            byGroup[(int)c.Group]++;
+            if (!anyHidden || !hidden.Contains(c.Group))
+                points.Add((c.Display, c.Group));
+        }
+        var counts = new int[LegendItems.Count];
+        for (var g = 0; g < byGroup.Length; g++)
+            counts[LegendIndex((TimelineGroup)g)] += byGroup[g];
 
         _events.ReplaceAll(rows.Select(r => r.Event));
         Rows.ReplaceAll(rows);
@@ -239,40 +264,167 @@ public class TimelineViewModel : BaseViewModel
         OnPropertyChanged(nameof(IsEmpty));
     }
 
+    private static readonly Comparison<TimelineRow> NewestFirst = (a, b) => b.DisplayTime.CompareTo(a.DisplayTime);
+
+    /// <summary>An event that passed the text / process filters, with its index id (0 when the index has none).</summary>
+    private readonly record struct Classified(long Id, ActivityEvent Event, DateTime Display, TimelineGroup Group);
+
     private readonly record struct ClassifiedKey(string Text, string Category, string Action, string ProcessName, string Path,
-        ProcessKey? Process, IActivityIndex Index, long IndexVersion); // Index: by reference (snapshots all have version 0)
+        ProcessKey? Process, IActivityIndex Index, long Generation); // Index: by reference
 
-    private List<(ActivityEvent Event, DateTime Display, TimelineGroup Group)>? _classified;
+    private readonly record struct ViewKey(DateTime Start, DateTime End, string Hidden);
+
+    /// <summary>What changed in <see cref="_classified"/> since the last refresh.</summary>
+    private sealed record ClassifiedDelta(bool Reloaded, List<Classified> Added, HashSet<ActivityEvent> Removed);
+
+    private List<Classified> _classified = new();
     private ClassifiedKey? _classifiedKey;
+    private long _classifiedVersion = -1; // static (versioned) indexes: re-read when the version changes
+    private long _feedCursor;              // change-feed indexes: highest id already classified
+    private long _feedEvicted;
+    private ViewKey? _viewKey;
+    private List<TimelineRow> _rows = new();
+    private readonly List<(DateTime Time, TimelineGroup Group)> _points = new();
 
-    /// <summary>Number of times the index was read and classified (for tests: cache hits do not count).</summary>
+    /// <summary>Number of times the whole index was read and classified (for tests: incremental updates do not count).</summary>
     public int ClassificationScans { get; private set; }
 
-    /// <summary>
-    /// Every event passing the text / process filters, with its display time and group. Reading and classifying
-    /// the whole index is the expensive part of a refresh, so the result is reused while the filters and the index
-    /// are unchanged: legend clicks, range changes and chart zooms only re-bucket it. Indexes that cannot report
-    /// changes (<see cref="IVersionedActivityIndex"/>) are always re-read.
-    /// </summary>
-    private List<(ActivityEvent Event, DateTime Display, TimelineGroup Group)> ClassifiedEvents()
-    {
-        ClassifiedKey? key = _index is IVersionedActivityIndex versioned
-            ? new ClassifiedKey(_filterText, _filterCategory, _filterAction, _filterProcessName, _filterPath,
-                _filterByProcessKey, _index, versioned.Version) // version read before the events: see IVersionedActivityIndex
-            : null;
-        if (key is not null && _classified is not null && _classifiedKey == key)
-            return _classified;
+    /// <summary>Number of refreshes that applied only the index's new and evicted events (for tests).</summary>
+    public int IncrementalUpdates { get; private set; }
 
-        var matched = ApplyFilters(_filterByProcessKey.HasValue
-            ? _index.GetEventsByProcess(_filterByProcessKey.Value)
-            : _index.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue));
-        var classified = new List<(ActivityEvent, DateTime, TimelineGroup)>();
-        foreach (var activityEvent in matched)
-            classified.Add((activityEvent, ToDisplay(activityEvent.Timestamp), TimelineGroups.Classify(activityEvent)));
+    /// <summary>
+    /// Keeps <see cref="_classified"/> — every event passing the text / process filters, with its display time and
+    /// group — in step with the index. Reading and classifying the whole index is the expensive part of a refresh,
+    /// so it happens only when the filters or the index change. A live index (<see cref="IActivityIndexChangeFeed"/>)
+    /// is then followed incrementally: only events added since the last refresh are classified, and evicted ones are
+    /// dropped. Other versioned indexes are re-read when their version changes; unversioned ones every time.
+    /// </summary>
+    private ClassifiedDelta SyncClassified()
+    {
+        var feed = _index as IActivityIndexChangeFeed;
+        var key = new ClassifiedKey(_filterText, _filterCategory, _filterAction, _filterProcessName, _filterPath,
+            _filterByProcessKey, _index, feed?.Generation ?? 0);
+        var none = new HashSet<ActivityEvent>(ReferenceEqualityComparer.Instance);
+        if (_classifiedKey == key)
+        {
+            if (feed is not null)
+                return FollowFeed(feed, none);
+            if (_index is IVersionedActivityIndex versioned && versioned.Version == _classifiedVersion)
+                return new ClassifiedDelta(false, new List<Classified>(), none);
+        }
+
+        // Full read. The version and eviction count are read before the events, so a change during the read shows
+        // up next time; the cursor is the last id actually read, so nothing added after it is skipped.
+        _classifiedVersion = (_index as IVersionedActivityIndex)?.Version ?? -1;
+        _classified = new List<Classified>();
+        if (feed is not null)
+        {
+            _feedEvicted = feed.EvictedEvents;
+            var entries = feed.GetEntriesAfter(0);
+            _feedCursor = entries.Count > 0 ? entries[^1].Id : 0;
+            _classified.AddRange(Classify(entries.Where(e => MatchesProcess(e.Event))));
+        }
+        else
+        {
+            var source = _filterByProcessKey.HasValue
+                ? _index.GetEventsByProcess(_filterByProcessKey.Value)
+                : _index.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue);
+            _classified.AddRange(Classify(source.Select(e => new IndexEntry(0, e))));
+        }
         ClassificationScans++;
-        _classified = classified;
         _classifiedKey = key;
-        return classified;
+        return new ClassifiedDelta(true, new List<Classified>(), none);
+    }
+
+    /// <summary>New events since the cursor are classified and appended; evicted ones are removed.</summary>
+    private ClassifiedDelta FollowFeed(IActivityIndexChangeFeed feed, HashSet<ActivityEvent> removed)
+    {
+        var evicted = feed.EvictedEvents;
+        var entries = feed.GetEntriesAfter(_feedCursor);
+        if (entries.Count > 0)
+            _feedCursor = entries[^1].Id;
+        var added = Classify(entries.Where(e => MatchesProcess(e.Event))).ToList();
+        _classified.AddRange(added);
+
+        if (evicted != _feedEvicted)
+        {
+            _feedEvicted = evicted;
+            // Eviction removes the oldest events, i.e. a prefix of _classified (kept in id order).
+            var drop = 0;
+            while (drop < _classified.Count && !feed.IsActive(_classified[drop].Id))
+                removed.Add(_classified[drop++].Event);
+            _classified.RemoveRange(0, drop);
+        }
+        if (added.Count > 0 || removed.Count > 0)
+            IncrementalUpdates++;
+        return new ClassifiedDelta(false, added, removed);
+    }
+
+    private bool MatchesProcess(ActivityEvent e) =>
+        !_filterByProcessKey.HasValue || (e.SubjectProcess.HasValue && e.SubjectProcess.Value.Equals(_filterByProcessKey.Value));
+
+    private IEnumerable<Classified> Classify(IEnumerable<IndexEntry> entries)
+    {
+        var byEvent = entries.ToList();
+        var lookup = new Dictionary<ActivityEvent, long>(byEvent.Count, ReferenceEqualityComparer.Instance);
+        foreach (var entry in byEvent)
+            lookup[entry.Event] = entry.Id;
+        foreach (var e in ApplyFilters(byEvent.Select(x => x.Event)))
+            yield return new Classified(lookup[e], e, ToDisplay(e.Timestamp), TimelineGroups.Classify(e));
+    }
+
+    /// <summary>
+    /// Applies a live delta to the listed rows without re-sorting them: removes evicted rows, then merges the new
+    /// ones (sorted among themselves) into the newest-first list. Linear in the number of rows.
+    /// </summary>
+    /// <returns>Positions in the new list whose day break or gap may have changed (next to an added or removed row).</returns>
+    private List<int> ApplyRowDelta(ClassifiedDelta delta, Func<Classified, bool> inView)
+    {
+        var rows = _rows;
+        var anyRemoved = false;
+        foreach (var gone in delta.Removed)
+        {
+            if (_rowByEvent.Remove(gone, out var goneRow))
+            {
+                goneRow.IsRemoved = true; // flagged, so the merge needs no lookup per row
+                anyRemoved = true;
+            }
+        }
+        var incoming = delta.Added.Where(inView).Select(c => new TimelineRow(c.Event, c.Display, c.Group)).ToList();
+        incoming.Sort(NewestFirst);
+        foreach (var row in incoming)
+            _rowByEvent[row.Event] = row;
+
+        var dirty = new List<int>();
+        var merged = new List<TimelineRow>(rows.Count + incoming.Count);
+        var nextIsDirty = false;
+        int i = 0, j = 0;
+        while (i < rows.Count || j < incoming.Count)
+        {
+            if (anyRemoved && i < rows.Count && rows[i].IsRemoved)
+            {
+                i++;
+                nextIsDirty = true; // the row now after the gap gets a new neighbour
+                if (merged.Count > 0) dirty.Add(merged.Count - 1);
+                continue;
+            }
+            var takeNew = j < incoming.Count && (i >= rows.Count || NewestFirst(incoming[j], rows[i]) < 0);
+            var row = takeNew ? incoming[j++] : rows[i++];
+            var at = merged.Count;
+            merged.Add(row);
+            if (takeNew)
+            {
+                if (at > 0) dirty.Add(at - 1);
+                dirty.Add(at);
+            }
+            else if (nextIsDirty)
+            {
+                dirty.Add(at);
+            }
+            nextIsDirty = takeNew;
+        }
+        _rows = merged;
+        return dirty;
     }
 
     /// <summary>

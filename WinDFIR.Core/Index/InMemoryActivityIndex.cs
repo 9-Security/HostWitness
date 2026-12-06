@@ -11,7 +11,7 @@ namespace WinDFIR.Core.Index;
 /// Per specification: indexes by ProcessKey, UserKey, FileKey, Time range.
 /// Supports configurable max events (0 = unbounded) and periodic TrimAllQueues to reclaim memory from secondary indexes.
 /// </summary>
-public class InMemoryActivityIndex : IActivityIndex, IVersionedActivityIndex
+public class InMemoryActivityIndex : IActivityIndex, IActivityIndexChangeFeed
 {
     private const int DefaultMaxEvents = 200_000;
     private const int EvictionBatchSize = 500;
@@ -30,6 +30,10 @@ public class InMemoryActivityIndex : IActivityIndex, IVersionedActivityIndex
     private long _evictedEvents;
     private long _droppedEvents;
     private long _version;
+    private long _generation;
+    /// <summary>Makes id assignment and publishing one step, so ids in <c>_allEvents</c> are strictly increasing
+    /// (a change-feed cursor would otherwise skip an event published after a higher id).</summary>
+    private readonly object _appendLock = new();
 
     public long EvictedEvents => Interlocked.Read(ref _evictedEvents);
     public long DroppedEvents => Interlocked.Read(ref _droppedEvents);
@@ -52,16 +56,20 @@ public class InMemoryActivityIndex : IActivityIndex, IVersionedActivityIndex
     public void AddEvent(ActivityEvent activityEvent)
     {
         activityEvent = ActivityEventNormalizer.Normalize(activityEvent);
-        var id = Interlocked.Increment(ref _nextEventId);
-        var indexed = new IndexedEvent(id, activityEvent);
+        IndexedEvent indexed;
+        lock (_appendLock)
+        {
+            var id = Interlocked.Increment(ref _nextEventId);
+            indexed = new IndexedEvent(id, activityEvent);
 
-        // Register the id as active and count it BEFORE publishing to _allEvents. If we enqueued first,
-        // a concurrent EnforceCapacity could dequeue this event before TryAdd ran, fail to remove it
-        // (id not yet present), and then this thread would mark it active — leaving a phantom-active id
-        // whose event is gone from _allEvents (permanent _eventCount drift + secondary-index leak).
-        _activeEventIds.TryAdd(id, 0);
-        Interlocked.Increment(ref _eventCount);
-        _allEvents.Enqueue(indexed);
+            // Register the id as active and count it BEFORE publishing to _allEvents. If we enqueued first,
+            // a concurrent EnforceCapacity could dequeue this event before TryAdd ran, fail to remove it
+            // (id not yet present), and then this thread would mark it active — leaving a phantom-active id
+            // whose event is gone from _allEvents (permanent _eventCount drift + secondary-index leak).
+            _activeEventIds.TryAdd(id, 0);
+            Interlocked.Increment(ref _eventCount);
+            _allEvents.Enqueue(indexed);
+        }
 
         // Index by ProcessKey (SubjectProcess)
         if (activityEvent.SubjectProcess.HasValue)
@@ -172,8 +180,24 @@ public class InMemoryActivityIndex : IActivityIndex, IVersionedActivityIndex
         Interlocked.Exchange(ref _eventCount, 0);
         Interlocked.Exchange(ref _evictedEvents, 0);
         Interlocked.Exchange(ref _droppedEvents, 0);
+        Interlocked.Increment(ref _generation);
         Interlocked.Increment(ref _version);
     }
+
+    public long Generation => Interlocked.Read(ref _generation);
+
+    public IReadOnlyList<IndexEntry> GetEntriesAfter(long afterId)
+    {
+        var entries = new List<IndexEntry>();
+        foreach (var e in _allEvents) // ids increase along the queue (see _appendLock)
+        {
+            if (e.Id > afterId && IsActive(e.Id))
+                entries.Add(new IndexEntry(e.Id, e.Event));
+        }
+        return entries;
+    }
+
+    bool IActivityIndexChangeFeed.IsActive(long id) => IsActive(id);
 
     private void AddToIndex<TKey>(
         ConcurrentDictionary<TKey, ConcurrentQueue<IndexedEvent>> index,

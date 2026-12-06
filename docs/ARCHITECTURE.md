@@ -130,7 +130,7 @@ Format decoding lives in `Providers/Parsers/` (Amcache, AppCompatCache, BAM/DAM,
 
 | Implementation | Use |
 |---|---|
-| `InMemoryActivityIndex` | Live collection. Thread-safe concurrent collections with secondary indexes per key type; capped with batch eviction; `TrimAllQueues` periodically reclaims memory from secondary indexes. |
+| `InMemoryActivityIndex` | Live collection. Thread-safe concurrent collections with secondary indexes per key type; capped with batch eviction; `TrimAllQueues` periodically reclaims memory from secondary indexes. Implements `IActivityIndexChangeFeed` (events after an id, eviction count, generation on `Clear`), which the live Timeline follows incrementally instead of re-reading the index every second. |
 | `SnapshotActivityIndex` | Read-only index over a loaded snapshot or SQLite page. `AddEvent` is a no-op. |
 
 `NetworkStatsAggregator` aggregates per-connection byte/packet counts from ETW network events for the Live TCP view.

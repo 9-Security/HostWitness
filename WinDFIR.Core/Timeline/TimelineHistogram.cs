@@ -137,20 +137,62 @@ public sealed class TimelineHistogram
 
     private static (DateTime From, DateTime To, bool Trimmed) Domain(IReadOnlyList<(DateTime Time, TimelineGroup Group)> points)
     {
+        // Only the extremes and two percentiles are needed: select them in linear time instead of sorting (this
+        // runs on every live refresh over up to the whole index).
         var times = new long[points.Count];
+        long minTicks = long.MaxValue, maxTicks = long.MinValue;
         for (var i = 0; i < points.Count; i++)
-            times[i] = points[i].Time.Ticks;
-        Array.Sort(times);
+        {
+            var t = points[i].Time.Ticks;
+            times[i] = t;
+            if (t < minTicks) minTicks = t;
+            if (t > maxTicks) maxTicks = t;
+        }
 
-        var min = new DateTime(times[0]);
-        var max = new DateTime(times[^1]);
+        var min = new DateTime(minTicks);
+        var max = new DateTime(maxTicks);
         if (times.Length < 50)
             return (min, max, false);
 
-        var lo = new DateTime(times[(int)(times.Length * 0.005)]);
-        var hi = new DateTime(times[(int)Math.Min(times.Length - 1, times.Length * 0.995)]);
+        var lo = new DateTime(Select(times, (int)(times.Length * 0.005)));
+        var hi = new DateTime(Select(times, (int)Math.Min(times.Length - 1, times.Length * 0.995)));
         var central = Math.Max((hi - lo).Ticks, TimeSpan.TicksPerSecond);
         return (max - min).Ticks > central * OutlierSpanRatio ? (lo, hi, true) : (min, max, false);
+    }
+
+    /// <summary>
+    /// The value that would be at index <paramref name="k"/> if <paramref name="values"/> were sorted (quickselect,
+    /// median-of-three pivots; reorders the array). Expected linear time.
+    /// </summary>
+    internal static long Select(long[] values, int k)
+    {
+        int left = 0, right = values.Length - 1;
+        while (left < right)
+        {
+            var mid = left + (right - left) / 2;
+            // Median of three as pivot, which keeps already-sorted input (common for timelines) linear.
+            if (values[mid] < values[left]) (values[mid], values[left]) = (values[left], values[mid]);
+            if (values[right] < values[left]) (values[right], values[left]) = (values[left], values[right]);
+            if (values[right] < values[mid]) (values[right], values[mid]) = (values[mid], values[right]);
+            var pivot = values[mid];
+
+            int i = left, j = right;
+            while (i <= j)
+            {
+                while (values[i] < pivot) i++;
+                while (values[j] > pivot) j--;
+                if (i <= j)
+                {
+                    (values[i], values[j]) = (values[j], values[i]);
+                    i++;
+                    j--;
+                }
+            }
+            if (k <= j) right = j;
+            else if (k >= i) left = i;
+            else return values[k];
+        }
+        return values[k];
     }
 
     private static TimeSpan PickSize(TimeSpan span, int targetBuckets)
