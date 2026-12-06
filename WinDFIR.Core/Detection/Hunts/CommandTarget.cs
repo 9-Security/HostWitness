@@ -85,15 +85,20 @@ public sealed record CommandTarget(string Path, string Normalized)
         return middle > 0 && executionPath.IndexOf('\\', prefix.Length, middle) < 0; // exactly one profile folder
     }
 
+    /// <summary>True for a path in an unknown user's profile (<c>users\*\…</c>).</summary>
+    public bool IsAnyUser => Normalized.Contains(@"\" + AnyUser + @"\", StringComparison.Ordinal);
+
     /// <summary>File name of the target, for indexing executions.</summary>
     public string LeafName => Normalized[(Normalized.LastIndexOf('\\') + 1)..];
 
     /// <summary>
-    /// An unquoted command: the program ends at the first program extension followed by a space or the end
-    /// (<c>C:\Program Files\x\y.exe -a</c>), otherwise at the first space.
+    /// An unquoted command: the program ends at the earliest program extension (any of them) followed by a space or
+    /// the end (<c>C:\Program Files\x\y.exe -a</c>; <c>C:\x\a.scr /s C:\y\b.exe</c> → <c>a.scr</c>), otherwise at
+    /// the first space.
     /// </summary>
     private static string UnquotedProgram(string text)
     {
+        var earliest = -1;
         foreach (var ext in ProgramExtensions)
         {
             var from = 0;
@@ -101,10 +106,16 @@ public sealed record CommandTarget(string Path, string Normalized)
             {
                 var end = from + ext.Length;
                 if (end == text.Length || text[end] == ' ' || text[end] == '\t')
-                    return text[..end];
+                {
+                    if (earliest < 0 || end < earliest)
+                        earliest = end;
+                    break;
+                }
                 from = end;
             }
         }
+        if (earliest > 0)
+            return text[..earliest];
         var space = text.IndexOfAny(new[] { ' ', '\t' });
         return space < 0 ? text : text[..space];
     }

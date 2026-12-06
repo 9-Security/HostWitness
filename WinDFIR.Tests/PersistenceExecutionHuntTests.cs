@@ -254,4 +254,88 @@ public class PersistenceExecutionHuntTests
         Assert.Equal(longPath, e.Fields["ServiceImagePath"]);
         Assert.Null(OfflineHiveRegistryProvider.DecodedText("RegBinary", "01 02"));
     }
+
+    [Theory]
+    [InlineData(@"C:\Users\Public\evil.scr /s C:\Windows\notepad.exe", @"users\public\evil.scr")]
+    [InlineData(@"C:\Users\Public\a.com C:\x\b.exe", @"users\public\a.com")]
+    [InlineData(@"C:\Users\Public\tool.exe -c C:\x\b.scr", @"users\public\tool.exe")]
+    public void CommandTarget_UnquotedProgram_IsTheEarliestProgram(string command, string expected) =>
+        Assert.Equal(expected, CommandTarget.Parse(command)?.Normalized);
+
+    [Theory]
+    [InlineData(@"temp\svc.exe")]
+    [InlineData(@"tmp\x\svc.exe")]
+    [InlineData(@"downloads\svc.exe")]
+    [InlineData(@"users\public\svc.exe")]
+    [InlineData(@"users\bob\appdata\local\temp\svc.exe")]
+    public void StagingFolders_AtTheRootOrNested_AreHigh(string target) =>
+        Assert.Equal(SigmaLevel.High, PersistenceExecutionHunt.LevelFor(target));
+
+    [Theory]
+    [InlineData(@"programdata\vendor\agent.exe")]
+    [InlineData(@"tools\temporary\x.exe")]
+    public void OtherFolders_AreMedium(string target) =>
+        Assert.Equal(SigmaLevel.Medium, PersistenceExecutionHunt.LevelFor(target));
+
+    [Fact]
+    public void TaskWithAFutureAuthorDate_UsesTheFileWriteTime_AndIsStillReported()
+    {
+        var task = TaskXml(new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc), @"\Upd", @"C:\ProgramData\Upd\upd.exe");
+        task.Fields["TaskFileWrittenUtc"] = T0.ToString("O", CultureInfo.InvariantCulture);
+        var detection = Assert.Single(PersistenceExecutionHunt.Find(new[] { task, ProcessStart(T0.AddMinutes(5), @"C:\ProgramData\Upd\upd.exe") }));
+        var record = DetectionRecord.From(detection)!;
+        Assert.Contains(record.EvidenceChain, c => c.Label == "Set-up time from" && c.Value.StartsWith("task file last written (the author's date is later)"));
+        Assert.Equal(T0.ToString("O", CultureInfo.InvariantCulture), detection.Fields[HuntFields.PersistenceTime]);
+    }
+
+    [Fact]
+    public void TaskWithAFutureAuthorDate_AndNoFileTime_HasAnUnknownSetupTime_AndIsStillReported()
+    {
+        var task = TaskXml(new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc), @"\Upd", @"C:\ProgramData\Upd\upd.exe");
+        var detection = Assert.Single(PersistenceExecutionHunt.Find(new[] { task, ProcessStart(T0, @"C:\ProgramData\Upd\upd.exe") }));
+        Assert.Equal("unknown", detection.Fields[HuntFields.PersistenceTime]);
+        Assert.Equal("unknown", detection.Fields[HuntFields.Delay]);
+        Assert.Contains("ran (set-up time unknown)", detection.Summary);
+    }
+
+    [Fact]
+    public void SameProgram_ViaAnyUserAndConcreteUserPaths_GivesOneDetection()
+    {
+        // Offline NTUSER Run (%APPDATA% with user bob) and Sysmon 13 for the same value (user unknown).
+        var sysmon13 = EventLog(T0.AddSeconds(-5), "Microsoft-Windows-Sysmon/Operational", 13, new()
+        {
+            ["TargetObject"] = @"HKU\S-1-5-21-1\Software\Microsoft\Windows\CurrentVersion\Run\Updater",
+            ["Details"] = @"%APPDATA%\Upd\updater.exe"
+        });
+        var detection = Assert.Single(PersistenceExecutionHunt.Find(new[]
+        {
+            OfflineRun(T0, @"%APPDATA%\Upd\updater.exe"),
+            sysmon13,
+            ProcessStart(T0.AddMinutes(1), Updater)
+        }));
+        var record = DetectionRecord.From(detection)!;
+        Assert.Contains(record.EvidenceChain, c => c.Label == "Set-up time from" && c.Value.StartsWith("Sysmon event 13"));
+        Assert.Contains(record.EvidenceChain, c => c.Label == "Persistence" && c.Value.Contains("HKCU (bob) Run") && c.Value.Contains("CurrentVersion\\Run\\Updater"));
+    }
+
+    [Fact]
+    public void Runner_RewrittenRunKey_DoesNotReportTheSameRunAgain()
+    {
+        var run = ProcessStart(T0.AddMinutes(5), Updater);
+        var first = HuntRunner.Run(new[] { OfflineRun(T0, Updater), run });
+        var detection = Assert.Single(first.Detections);
+
+        // Re-collected later: another app rewrote the key (new last-write time) and the value gained an argument.
+        var second = HuntRunner.Run(new[] { OfflineRun(T0.AddMinutes(1), Updater + " /tray"), run, detection });
+        Assert.Empty(second.Detections);
+        Assert.Equal(1, second.DuplicatesSkipped);
+    }
+
+    [Theory]
+    [InlineData("512", "0x00000200")]
+    [InlineData("0x200", "0x200")]
+    [InlineData("00 02 00 00", "00 02 00 00")]
+    [InlineData("18446744073709551615", "0xFFFFFFFFFFFFFFFF")]
+    public void IfeoFlags_AreShownInHex(string value, string expected) =>
+        Assert.Equal(expected, WinDFIR.Providers.Parsers.OfflineRegistryPersistenceEnrichment.AsFlags(value));
 }

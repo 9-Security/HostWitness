@@ -220,15 +220,15 @@ public static class OfflineRegistryPersistenceEnrichment
                 summary = $"IFEO [{target}] Debugger configured";
                 break;
             case "GLOBALFLAG":
-                fields["IFEO_GlobalFlag"] = vd;
-                summary = $"IFEO [{target}] GlobalFlag={vd}";
+                fields["IFEO_GlobalFlag"] = AsFlags(vd);
+                summary = $"IFEO [{target}] GlobalFlag={AsFlags(vd)}";
                 break;
             case "MITIGATIONOPTIONS":
-                fields["IFEO_MitigationOptions"] = vd;
+                fields["IFEO_MitigationOptions"] = AsFlags(vd);
                 summary = $"IFEO [{target}] MitigationOptions";
                 break;
             case "VERIFIERFLAGS":
-                fields["IFEO_VerifierFlags"] = vd;
+                fields["IFEO_VerifierFlags"] = AsFlags(vd);
                 summary = $"IFEO [{target}] VerifierFlags";
                 break;
             case "FILTERFULLPATH":
@@ -245,6 +245,15 @@ public static class OfflineRegistryPersistenceEnrichment
     /// <summary>
     /// Offline SOFTWARE hive BITS client registry area (job metadata only; not a full BITS queue decode).
     /// </summary>
+    /// <summary>
+    /// A bit-mask value as analysts read it: a decoded DWORD/QWORD (decimal text) becomes <c>0x00000200</c>; other
+    /// renderings (hex bytes, a string such as "0x200") are kept.
+    /// </summary>
+    internal static string AsFlags(string value) =>
+        ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var flags)
+            ? "0x" + flags.ToString(flags > uint.MaxValue ? "X16" : "X8", CultureInfo.InvariantCulture)
+            : value;
+
     private static void ApplyBitsClient(
         string keyPathRelative,
         string valueName,

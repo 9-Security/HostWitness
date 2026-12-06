@@ -40,7 +40,14 @@ public class MotwProvider : IProvider
     internal Task Completion => _processingTask ?? Task.CompletedTask;
 
     /// <param name="usersRootOverride">Folder holding the profiles (tests, mounted images); default: the live <c>C:\Users</c>.</param>
-    public MotwProvider(string? usersRootOverride = null) => _usersRoot = usersRootOverride;
+    /// <param name="maxFilesPerProfile">Files checked per profile (tests); default <see cref="MaxFilesPerProfile"/>.</param>
+    public MotwProvider(string? usersRootOverride = null, int maxFilesPerProfile = MaxFilesPerProfile)
+    {
+        _usersRoot = usersRootOverride;
+        _maxFiles = Math.Max(1, maxFilesPerProfile);
+    }
+
+    private readonly int _maxFiles;
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -97,15 +104,13 @@ public class MotwProvider : IProvider
         {
             cancellationToken.ThrowIfCancellationRequested();
             var user = Path.GetFileName(profile);
-            var budget = MaxFilesPerProfile;
+            var budget = _maxFiles;
             foreach (var (relative, depth) in Folders)
             {
                 var folder = Path.Combine(profile, relative);
-                if (Directory.Exists(folder))
-                    ScanFolder(folder, depth, user, ref budget, cancellationToken);
-                if (budget <= 0)
+                if (Directory.Exists(folder) && ScanFolder(folder, depth, user, ref budget, cancellationToken))
                 {
-                    CollectionWarnings.Add($"MOTW: {user} has more than {MaxFilesPerProfile:N0} files in the scanned folders; the rest were not checked");
+                    CollectionWarnings.Add($"MOTW: {user} has more than {_maxFiles:N0} files in the scanned folders; the rest were not checked");
                     break;
                 }
             }
@@ -128,15 +133,20 @@ public class MotwProvider : IProvider
             (Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), 2)
         };
         var root = usersRoot.TrimEnd('\\') + "\\";
-        var budget = MaxFilesPerProfile;
+        var budget = _maxFiles;
+        var truncated = false;
         foreach (var (path, depth) in folders)
         {
             if (string.IsNullOrEmpty(path) || path.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(path))
                 continue; // inside the profiles folder: already scanned
-            ScanFolder(path, depth, Environment.UserName, ref budget, cancellationToken);
+            if (ScanFolder(path, depth, Environment.UserName, ref budget, cancellationToken))
+            {
+                truncated = true;
+                break;
+            }
         }
-        if (budget <= 0)
-            CollectionWarnings.Add($"MOTW: the redirected folders hold more than {MaxFilesPerProfile:N0} files; the rest were not checked");
+        if (truncated)
+            CollectionWarnings.Add($"MOTW: the redirected folders hold more than {_maxFiles:N0} files; the rest were not checked");
     }
 
     private static readonly Guid DownloadsFolderId = new("374DE290-123F-4565-9164-39C4925E467B");
@@ -160,41 +170,65 @@ public class MotwProvider : IProvider
         }
     }
 
-    private void ScanFolder(string root, int maxDepth, string user, ref int budget, CancellationToken cancellationToken)
+    /// <summary>
+    /// Checks files under <paramref name="root"/> until <paramref name="budget"/> is spent. Folders are read lazily
+    /// (a folder with millions of entries is not loaded at once). True when a file was left unchecked.
+    /// </summary>
+    private bool ScanFolder(string root, int maxDepth, string user, ref int budget, CancellationToken cancellationToken)
     {
         var pending = new Stack<(string Folder, int Depth)>();
         pending.Push((root, 0));
-        while (pending.Count > 0 && budget > 0)
+        var seen = 0;
+        while (pending.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (folder, depth) = pending.Pop();
-            List<FileSystemInfo> entries;
+            IEnumerator<FileSystemInfo> entries;
             try
             {
-                entries = new DirectoryInfo(folder).EnumerateFileSystemInfos().ToList();
+                entries = new DirectoryInfo(folder).EnumerateFileSystemInfos().GetEnumerator();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 CollectionWarnings.Add($"MOTW: cannot list {folder} — {ex.Message}");
                 continue;
             }
-            foreach (var entry in entries)
+            using (entries)
             {
-                // Junctions and links (e.g. "My Music" in Documents) can loop or leave the profile.
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                    continue;
-                if (entry is DirectoryInfo directory)
+                while (true)
                 {
-                    if (depth < maxDepth)
-                        pending.Push((directory.FullName, depth + 1));
-                    continue;
+                    FileSystemInfo entry;
+                    try
+                    {
+                        if (!entries.MoveNext())
+                            break;
+                        entry = entries.Current;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        CollectionWarnings.Add($"MOTW: listing {folder} stopped — {ex.Message}");
+                        break;
+                    }
+                    if ((++seen & 0xFFF) == 0)
+                        cancellationToken.ThrowIfCancellationRequested();
+                    // Junctions and links (e.g. "My Music" in Documents) can loop or leave the profile.
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                    if (entry is DirectoryInfo directory)
+                    {
+                        if (depth < maxDepth)
+                            pending.Push((directory.FullName, depth + 1));
+                        continue;
+                    }
+                    if (budget <= 0)
+                        return true; // a file that will not be checked
+                    budget--;
+                    if (entry is FileInfo file)
+                        TryEmit(file, user);
                 }
-                if (budget-- <= 0)
-                    return;
-                if (entry is FileInfo file)
-                    TryEmit(file, user);
             }
         }
+        return false;
     }
 
     private void TryEmit(FileInfo file, string user)

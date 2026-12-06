@@ -80,10 +80,8 @@ public static class PersistenceEvidence
                         return null;
                     if (taskCreated.TryGetValue(name, out var created))
                         return new(created, true, "TaskCache creation time", ScheduledTask, TechniqueTask, name, command, target, e);
-                    var hasRegistration = Text(e, "RegistrationDate").Length > 0;
-                    return new(ExecutionEvidence.ToUtc(e.Timestamp), false,
-                        hasRegistration ? "task RegistrationDate (set by the task's author)" : "task trigger or file time",
-                        ScheduledTask, TechniqueTask, name, command, target, e);
+                    var (setup, timeFrom) = TaskSetupTime(e);
+                    return new(setup, false, timeFrom, ScheduledTask, TechniqueTask, name, command, target, e);
                 }
                 case "StartupFolder":
                 {
@@ -167,6 +165,25 @@ public static class PersistenceEvidence
         }
         return null;
     }
+
+    /// <summary>
+    /// Set-up time of a task without a TaskCache entry. The event time is the RegistrationDate or earliest trigger,
+    /// both written by the task's author: a date after the definition file was written (or in the future) would hide
+    /// every run, so the earlier of the two is used, and an author date in the future with no file time means unknown.
+    /// </summary>
+    private static (DateTime SetupUtc, string TimeFrom) TaskSetupTime(ActivityEvent e)
+    {
+        var authored = ExecutionEvidence.ToUtc(e.Timestamp);
+        var what = Text(e, "RegistrationDate").Length > 0 ? "task RegistrationDate (set by the task's author)" : "task trigger date (set by the task's author)";
+        if (ExecutionEvidence.ParseUtc(Text(e, "TaskFileWrittenUtc")) is { } written && written <= authored)
+            return (written, written == authored ? "task file last written" : "task file last written (the author's date is later)");
+        if (!Has(e, "TaskFileWrittenUtc") && authored > DateTime.UtcNow)
+            return (UnknownSetup, "unknown (the author's date is in the future)");
+        return (authored, what);
+    }
+
+    /// <summary>Set-up time when nothing trustworthy is known: any recorded run counts.</summary>
+    public static readonly DateTime UnknownSetup = DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
 
     /// <summary>Task path → creation time from TaskCache (<c>Path</c> and <c>DynamicInfo</c> values of one task key).</summary>
     private static Dictionary<string, DateTime> TaskCacheCreationTimes(IReadOnlyList<ActivityEvent> events)

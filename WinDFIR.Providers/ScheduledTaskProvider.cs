@@ -191,6 +191,21 @@ public class ScheduledTaskProvider : IProvider
         return $"Scheduled task: {record.TaskName}";
     }
 
+    private static DateTime? TryFileWriteTimeUtc(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return null;
+        try
+        {
+            var time = File.GetLastWriteTimeUtc(path);
+            return time.Year > 1601 ? time : null; // 1601-01-01: the file is gone
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     private static Dictionary<string, object> BuildFields(ScheduledTaskRecord record)
     {
         var fields = new Dictionary<string, object>
@@ -201,6 +216,9 @@ public class ScheduledTaskProvider : IProvider
         };
 
         AddIfPresent(fields, "TaskFilePath", record.SourceFilePath);
+        // The definition file's own write time: unlike RegistrationDate and trigger dates, not written by the task's author.
+        if (TryFileWriteTimeUtc(record.SourceFilePath) is { } written)
+            fields["TaskFileWrittenUtc"] = written.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
         AddIfPresent(fields, "Author", record.Author);
         AddIfPresent(fields, "Description", record.Description);
         AddIfPresent(fields, "URI", record.Uri);

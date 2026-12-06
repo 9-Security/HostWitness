@@ -265,4 +265,42 @@ public class MotwDownloadTests
             try { Directory.Delete(root, true); } catch { /* ignore */ }
         }
     }
+
+}
+
+[Collection("CollectionWarnings")] // static warning queue
+public class MotwProviderCapTests
+{
+    [Theory]
+    [InlineData(3, 3, false)] // exactly the cap: everything checked, no warning
+    [InlineData(4, 3, true)]  // one more: one file left unchecked, warned
+    public async Task FileCap_WarnsOnlyWhenAFileIsLeftUnchecked(int files, int cap, bool warned)
+    {
+        var user = "capuser" + Guid.NewGuid().ToString("N")[..6];
+        var root = Path.Combine(Path.GetTempPath(), "HostWitness_MotwCap_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var downloads = Directory.CreateDirectory(Path.Combine(root, user, "Downloads")).FullName;
+            for (var i = 0; i < files; i++)
+            {
+                var file = Path.Combine(downloads, $"f{i}.exe");
+                File.WriteAllText(file, "MZ");
+                File.WriteAllText(file + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+            }
+            WinDFIR.Core.CollectionWarnings.SnapshotAndClear();
+            var events = new List<ActivityEvent>();
+            var provider = new MotwProvider(root, cap);
+            provider.EventProduced += (_, e) => { lock (events) events.Add(e); };
+            await provider.StartAsync();
+            await provider.Completion.WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Equal(Math.Min(files, cap), events.Count);
+            var warnings = WinDFIR.Core.CollectionWarnings.SnapshotAndClear();
+            Assert.Equal(warned, warnings.Any(w => w.Contains(user, StringComparison.Ordinal)));
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { /* ignore */ }
+        }
+    }
 }

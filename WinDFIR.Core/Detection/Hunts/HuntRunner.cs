@@ -95,11 +95,18 @@ public static class HuntRunner
         return sb.ToString().TrimEnd();
     }
 
+    /// <summary>
+    /// What makes two hits the same. A download hit is the download (path, time) and the run; a persistence hit is
+    /// the run alone (program path and time): its set-up time and command come from registry key write times and
+    /// values that change when anything rewrites the key, so they must not make a re-run report the same run again.
+    /// </summary>
     private static string DedupKey(ActivityEvent detection)
     {
         string Text(string key) => DetectionRecord.FieldText(detection.Fields.GetValueOrDefault(key));
-        return string.Join('\u001f', Text(SigmaScanner.FieldRuleId), Text(HuntFields.DownloadPath).ToLowerInvariant(),
-            Text(HuntFields.DownloadTime), Text(HuntFields.PersistenceCommand).ToLowerInvariant(), Text(HuntFields.PersistenceTime),
+        var rule = Text(SigmaScanner.FieldRuleId);
+        if (rule == PersistenceExecutionHunt.RuleId)
+            return string.Join('\u001f', rule, Text(HuntFields.ExecutionPath).ToLowerInvariant(), Text(HuntFields.ExecutionTime));
+        return string.Join('\u001f', rule, Text(HuntFields.DownloadPath).ToLowerInvariant(), Text(HuntFields.DownloadTime),
             Text(HuntFields.ExecutionTime));
     }
 }

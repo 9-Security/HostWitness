@@ -68,11 +68,11 @@ public static class PersistenceExecutionHunt
         }
 
         var detections = new List<ActivityEvent>();
-        foreach (var group in candidates.GroupBy(p => p.Target.Normalized, StringComparer.Ordinal))
+        foreach (var (key, group) in GroupByProgram(candidates, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entries = group.OrderBy(p => p.SetupUtc).ToList();
-            var target = entries[0].Target;
+            var target = entries.First(p => p.Target.Normalized == key).Target;
             if (!runsByLeaf.TryGetValue(target.LeafName, out var sameName))
                 continue;
             var runs = sameName.Where(r => target.Matches(r.NormalizedPath)).OrderBy(r => r.TimeUtc).ToList();
@@ -89,15 +89,52 @@ public static class PersistenceExecutionHunt
         return detections;
     }
 
+    /// <summary>
+    /// Entries by program. An "any user" target (<c>users\*\appdata\…</c>, from <c>%APPDATA%</c> with no known user)
+    /// is folded into each concrete-user target it matches, so one program in one profile gives one detection.
+    /// </summary>
+    private static Dictionary<string, List<PersistenceObservation>> GroupByProgram(List<PersistenceObservation> candidates,
+        CancellationToken cancellationToken)
+    {
+        var groups = candidates.GroupBy(p => p.Target.Normalized, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        var anyUser = groups.Where(g => g.Value[0].Target.IsAnyUser).ToList();
+        if (anyUser.Count == 0)
+            return groups;
+        var concrete = groups.Where(g => !g.Value[0].Target.IsAnyUser).ToList();
+        foreach (var (key, entries) in anyUser)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var target = entries[0].Target;
+            var merged = false;
+            foreach (var (otherKey, otherEntries) in concrete)
+            {
+                if (target.Matches(otherKey))
+                {
+                    otherEntries.AddRange(entries);
+                    merged = true;
+                }
+            }
+            if (merged)
+                groups.Remove(key);
+        }
+        return groups;
+    }
+
     internal static bool IsOutsideSystemFolders(string normalized) =>
         WritableSystemFolders.Any(f => normalized.StartsWith(f, StringComparison.Ordinal))
         || !SystemFolders.Any(f => normalized.StartsWith(f, StringComparison.Ordinal));
 
     /// <summary>High when the program runs from a staging folder (temp, downloads, public, recycle bin, …), else medium.</summary>
-    public static SigmaLevel LevelFor(string normalizedTarget) =>
-        StagingMarkers.Any(m => normalizedTarget.StartsWith(m, StringComparison.Ordinal) || normalizedTarget.Contains(m, StringComparison.Ordinal))
+    public static SigmaLevel LevelFor(string normalizedTarget)
+    {
+        // Normalised paths start at the volume root without a separator ("temp\x.exe" for C:\Temp\x.exe): prefix
+        // one so "\temp\" matches at the root too, and root-anchored markers ("users\public\") match after it.
+        var rooted = "\\" + normalizedTarget;
+        return StagingMarkers.Any(m => rooted.Contains(m.StartsWith('\\') ? m : "\\" + m, StringComparison.Ordinal))
             ? SigmaLevel.High
             : SigmaLevel.Medium;
+    }
 
     private static ActivityEvent CreateDetection(IReadOnlyList<PersistenceObservation> entries, ExecutionObservation run,
         IReadOnlyList<string> sources, ExecutionObservation? earlier)
@@ -105,6 +142,7 @@ public static class PersistenceExecutionHunt
         var anchor = entries[0];
         var level = LevelFor(anchor.Target.Normalized);
         var delay = run.TimeUtc - anchor.SetupUtc;
+        var known = anchor.SetupUtc != PersistenceEvidence.UnknownSetup;
         var source = run.Event;
         var mechanisms = entries.Select(p => $"{p.Mechanism}: {p.Name}").Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToList();
         var tags = new[] { "attack.persistence" }.Concat(entries.Select(p => p.Technique)).Distinct(StringComparer.Ordinal);
@@ -123,12 +161,12 @@ public static class PersistenceExecutionHunt
             [SigmaScanner.FieldRuleFalsePositives] = FalsePositives,
             [HuntFields.Persistence] = string.Join("; ", mechanisms),
             [HuntFields.PersistenceCommand] = anchor.Command,
-            [HuntFields.PersistenceTime] = anchor.SetupUtc.ToString("O", CultureInfo.InvariantCulture),
+            [HuntFields.PersistenceTime] = known ? anchor.SetupUtc.ToString("O", CultureInfo.InvariantCulture) : "unknown",
             [HuntFields.PersistenceTimeSource] = anchor.TimeSource + (anchor.ExactTime ? "" : " — the entry may be older"),
             [HuntFields.ExecutionTime] = run.TimeUtc.ToString("O", CultureInfo.InvariantCulture),
             [HuntFields.ExecutionPath] = run.Path,
             [HuntFields.ExecutionSources] = string.Join(", ", sources),
-            [HuntFields.Delay] = HuntFields.FormatDelay(delay)
+            [HuntFields.Delay] = known ? HuntFields.FormatDelay(delay) : "unknown"
         };
         if (earlier is not null)
             fields[HuntFields.EarlierRun] = earlier.TimeUtc.ToString("O", CultureInfo.InvariantCulture) + $" ({earlier.Source})";
@@ -147,7 +185,7 @@ public static class PersistenceExecutionHunt
             SubjectUser = source.SubjectUser ?? anchor.Event.SubjectUser,
             ObjectFile = source.ObjectFile ?? anchor.Event.ObjectFile,
             Summary = $"[{level.ToString().ToLowerInvariant()}] {Title} — {program} ({anchor.Mechanism.ToLowerInvariant()} " +
-                      $"{Cut(anchor.Name, 120)}): first recorded run {HuntFields.FormatDelay(delay)} after it was set up",
+                      $"{Cut(anchor.Name, 120)}): " + (known ? $"first recorded run {HuntFields.FormatDelay(delay)} after it was set up" : "ran (set-up time unknown)"),
             Fields = fields,
             Confidence = level >= SigmaLevel.High ? "High" : "Medium"
         };
