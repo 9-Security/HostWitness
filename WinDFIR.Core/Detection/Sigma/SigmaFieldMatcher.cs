@@ -12,8 +12,17 @@ namespace WinDFIR.Core.Detection.Sigma;
 /// </summary>
 internal sealed class SigmaFieldMatcher
 {
-    /// <summary>Upper bound on regex evaluation per value; rules can come from untrusted folders (ReDoS).</summary>
+    /// <summary>
+    /// Upper bound on backtracking regex evaluation per value; rules can come from untrusted folders (ReDoS).
+    /// </summary>
     internal static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Backstop for the linear-time (NonBacktracking) engine. It cannot blow up, but its first match on a long value
+    /// builds the automaton and can take a few hundred ms on a loaded CPU; the strict ReDoS bound would then drop
+    /// the value unmatched (a missed detection), so this only guards against pathological cases.
+    /// </summary>
+    internal static readonly TimeSpan LinearRegexTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly string[] WindashVariants = { "-", "/", "–", "—", "―" };
     private static readonly Regex WindashPosition = new(@"(?<=^|\s)-", RegexOptions.CultureInvariant);
@@ -310,7 +319,7 @@ internal sealed class SigmaFieldMatcher
             // groups) fall back to the backtracking engine, bounded per value by RegexTimeout.
             try
             {
-                regex = new Regex(pattern, options | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, RegexTimeout);
+                regex = new Regex(pattern, options | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, LinearRegexTimeout);
             }
             catch (NotSupportedException)
             {

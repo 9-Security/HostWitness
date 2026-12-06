@@ -73,7 +73,7 @@ internal static class SigmaWildcard
         var options = RegexOptions.Singleline | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
         if (!cased)
             options |= RegexOptions.IgnoreCase;
-        return new RegexPattern(new Regex(anchored, options, SigmaFieldMatcher.RegexTimeout));
+        return new RegexPattern(new Regex(anchored, options, SigmaFieldMatcher.LinearRegexTimeout));
     }
 
     public static ISigmaPattern CompileLiteral(string value, Mode mode, bool cased) =>
