@@ -11,6 +11,7 @@ namespace WinDFIR.Core.Detection.Hunts;
 public sealed class HuntResult
 {
     public required IReadOnlyList<ActivityEvent> Detections { get; init; }
+    /// <summary>Downloads after merging records of the same file (browser history, MOTW, Sysmon 15).</summary>
     public required int DownloadsExamined { get; init; }
     /// <summary>Persistence entries (Run keys, services, tasks, Startup folders) whose program could be resolved.</summary>
     public int PersistenceExamined { get; init; }
@@ -20,7 +21,7 @@ public sealed class HuntResult
 
 /// <summary>
 /// Front door for the built-in correlation hunts (UI and Agent), next to the Sigma scan. Hunts look across
-/// artifacts (browser downloads or persistence entries × executions) rather than at one event, and produce detection events with the
+/// artifacts (downloads or persistence entries × executions) rather than at one event, and produce detection events with the
 /// same rule fields as Sigma matches.
 /// </summary>
 public static class HuntRunner
@@ -44,7 +45,8 @@ public static class HuntRunner
         cancellationToken.ThrowIfCancellationRequested();
 
         var persistence = PersistenceEvidence.FromEvents(events, cancellationToken);
-        var found = DownloadExecutionHunt.Find(events, cancellationToken)
+        var downloads = DownloadEvidence.Collect(events, cancellationToken);
+        var found = DownloadExecutionHunt.Find(events, downloads, cancellationToken)
             .Concat(PersistenceExecutionHunt.Find(events, persistence, cancellationToken))
             .OrderBy(d => d.Timestamp)
             .ToList();
@@ -61,7 +63,7 @@ public static class HuntRunner
         return new HuntResult
         {
             Detections = detections,
-            DownloadsExamined = events.Count(BrowserDownload.Is),
+            DownloadsExamined = downloads.Values.Sum(list => list.Count),
             PersistenceExamined = persistence.Count,
             DuplicatesSkipped = duplicates,
             Elapsed = stopwatch.Elapsed
@@ -82,14 +84,14 @@ public static class HuntRunner
     {
         var sb = new StringBuilder();
         sb.AppendLine(FormattableString.Invariant(
-            $"Correlation hunts: {result.Detections.Count:N0} new detection(s) from {result.DownloadsExamined:N0} browser download(s) and {result.PersistenceExamined:N0} persistence entries") +
+            $"Correlation hunts: {result.Detections.Count:N0} new detection(s) from {result.DownloadsExamined:N0} download(s) and {result.PersistenceExamined:N0} persistence entries") +
             (result.DuplicatesSkipped > 0 ? FormattableString.Invariant($" ({result.DuplicatesSkipped:N0} already present, not repeated)") : ""));
         foreach (var detection in result.Detections.Take(10))
             sb.AppendLine("  " + WinDFIR.Core.TextSanitizer.ForDisplay(detection.Summary, MaxSummaryLineLength));
         if (result.Detections.Count > 10)
             sb.AppendLine(CultureInfo.InvariantCulture, $"  ... and {result.Detections.Count - 10:N0} more");
         if (result.DownloadsExamined == 0)
-            sb.AppendLine("  (no browser download records: download-then-execute needs Chromium/Firefox history)");
+            sb.AppendLine("  (no download records: download-then-execute needs Chromium/Firefox history, Mark of the Web or Sysmon 15)");
         return sb.ToString().TrimEnd();
     }
 

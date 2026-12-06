@@ -113,7 +113,8 @@ public partial class MainWindow : Window
             new BrowserHistoryProvider(),
             new ScheduledTaskProvider(),
             new PowerShellHistoryProvider(),
-            new StartupFolderProvider()
+            new StartupFolderProvider(),
+            new MotwProvider()
         };
 
         var allowLiveRegistry = RegistryLivePolicy.IsLiveRegistryEnabled(_runtimeSettings);

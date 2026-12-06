@@ -5,7 +5,8 @@ using WinDFIR.Core.Entities;
 namespace WinDFIR.Core.Detection.Hunts;
 
 /// <summary>
-/// Download-then-execute: a file saved by a browser that later runs (Prefetch, BAM, process start), either from
+/// Download-then-execute: a downloaded file (browser history, Mark of the Web, Sysmon 15 — see
+/// <see cref="DownloadEvidence"/>) that later runs (Prefetch, BAM, process start), either from
 /// the path it was saved to, or — for a downloaded archive — from inside it: Explorer runs a program opened in a
 /// zip from <c>%TEMP%\Temp1_&lt;archive&gt;\</c>, and "Extract All" / 7-Zip "extract to folder" put it in
 /// <c>&lt;download folder&gt;\&lt;archive name&gt;\</c>. One detection per download, at the first execution after
@@ -29,10 +30,11 @@ public static class DownloadExecutionHunt
 
     private const string Tags = "attack.execution, attack.t1204.002, attack.command-and-control, attack.t1105";
     private const string Description =
-        "A file a web browser downloaded was executed from the path it was saved to. Initial access often looks like " +
+        "A file downloaded from the internet (browser history, Mark of the Web or Sysmon 15) was executed. Initial access often looks like " +
         "this: a user runs a lure (installer, archive payload, fake update) right after downloading it.";
     private const string FalsePositives =
-        "Software the user installed or updated on purpose; developer tools run from the Downloads folder.";
+        "Software the user installed or updated on purpose; developer tools run from the Downloads folder; programs " +
+        "from installers or archives that keep the Mark of the Web.";
 
     /// <summary>Folder depth indexed per execution path when looking for archive extract folders.</summary>
     private const int MaxIndexedDepth = 32;
@@ -42,23 +44,19 @@ public static class DownloadExecutionHunt
     /// the distinct execution paths (by <c>Temp1_</c> name and by folder), and each download window is found by
     /// binary search — the input comes from a possibly hostile host, so nothing may be quadratic.
     /// </remarks>
-    public static IReadOnlyList<ActivityEvent> Find(IReadOnlyList<ActivityEvent> events, CancellationToken cancellationToken = default)
+    public static IReadOnlyList<ActivityEvent> Find(IReadOnlyList<ActivityEvent> events, CancellationToken cancellationToken = default) =>
+        Find(events, DownloadEvidence.Collect(events, cancellationToken), cancellationToken);
+
+    /// <param name="downloads">From <see cref="DownloadEvidence.Collect"/> over the same events.</param>
+    public static IReadOnlyList<ActivityEvent> Find(IReadOnlyList<ActivityEvent> events,
+        IReadOnlyDictionary<string, List<DownloadObservation>> downloads, CancellationToken cancellationToken = default)
     {
         var executions = new Dictionary<string, List<ExecutionObservation>>(StringComparer.Ordinal);
-        var downloads = new Dictionary<string, List<(DateTime StartUtc, ActivityEvent Event, string Path)>>(StringComparer.Ordinal);
         for (var n = 0; n < events.Count; n++)
         {
             if ((n & 0xFFF) == 0)
                 cancellationToken.ThrowIfCancellationRequested();
-            var e = events[n];
-            if (BrowserDownload.Is(e))
-            {
-                var path = BrowserDownload.Text(e, BrowserDownload.FieldTargetPath);
-                if (ExecutionEvidence.NormalizePath(path) is { } normalized)
-                    Add(downloads, normalized, (ExecutionEvidence.ToUtc(e.Timestamp), e, path));
-                continue;
-            }
-            foreach (var execution in ExecutionEvidence.From(e))
+            foreach (var execution in ExecutionEvidence.From(events[n]))
                 Add(executions, execution.NormalizedPath, execution);
         }
         foreach (var runs in executions.Values)
@@ -88,7 +86,6 @@ public static class DownloadExecutionHunt
             if (runs.Count == 0)
                 continue;
 
-            pathDownloads.Sort((a, b) => a.StartUtc.CompareTo(b.StartUtc));
             for (var i = 0; i < pathDownloads.Count; i++)
             {
                 var download = pathDownloads[i];
@@ -103,11 +100,28 @@ public static class DownloadExecutionHunt
                     if (runs[k].NormalizedPath == first.NormalizedPath && !sameFile.Contains(runs[k].Source))
                         sameFile.Add(runs[k].Source);
                 }
-                detections.Add(CreateDetection(download.Event, download.Path, first, sameFile, isArchive));
+                detections.Add(CreateDetection(download, first, sameFile, isArchive));
             }
         }
-        detections.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
-        return detections;
+        return OnePerExecution(detections);
+    }
+
+    /// <summary>
+    /// One detection per execution: a program extracted from a downloaded archive keeps the archive's MOTW, so the same
+    /// run can match both the archive and the extracted file. The archive hit is kept (it names the download), then
+    /// the one with browser history.
+    /// </summary>
+    private static List<ActivityEvent> OnePerExecution(List<ActivityEvent> detections)
+    {
+        string Text(ActivityEvent d, string key) => BrowserDownload.Text(d, key);
+        var kept = detections
+            .GroupBy(d => (Text(d, HuntFields.ExecutionPath).ToLowerInvariant(), Text(d, HuntFields.ExecutionTime)))
+            .Select(g => g.OrderBy(d => Text(d, SigmaScanner.FieldRuleId) == ArchiveRuleId ? 0 : 1)
+                .ThenBy(d => Text(d, HuntFields.DownloadBrowser).Length > 0 ? 0 : 1)
+                .First())
+            .ToList();
+        kept.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
+        return kept;
     }
 
     /// <summary>Distinct execution paths by the archive name of each <c>temp1_&lt;name&gt;</c> segment and by each ancestor folder.</summary>
@@ -177,15 +191,18 @@ public static class DownloadExecutionHunt
     public static SigmaLevel LevelFor(TimeSpan delay) =>
         delay <= HighWithin ? SigmaLevel.High : delay <= MediumWithin ? SigmaLevel.Medium : SigmaLevel.Low;
 
-    private static ActivityEvent CreateDetection(ActivityEvent download, string downloadPath, ExecutionObservation run,
+    private static ActivityEvent CreateDetection(DownloadObservation observed, ExecutionObservation run,
         IReadOnlyList<string> corroboratingSources, bool fromArchive)
     {
         var title = fromArchive ? ArchiveTitle : Title;
-        var downloadUtc = ExecutionEvidence.ToUtc(download.Timestamp);
+        var download = observed.Event;
+        var downloadPath = observed.Path;
+        var downloadUtc = observed.StartUtc;
         var delay = run.TimeUtc - downloadUtc;
         var level = LevelFor(delay);
-        var url = BrowserDownload.Text(download, BrowserDownload.FieldUrl) is { Length: > 0 } u ? u : download.ObjectUrl ?? "";
+        var url = observed.Url;
         var fileName = LeafName(downloadPath);
+        var seenBy = string.Join(", ", observed.Sources) + (observed.FromBrowserHistory ? "" : " — time: " + observed.TimeFrom);
         var source = run.Event;
 
         var fields = new Dictionary<string, object>
@@ -203,12 +220,15 @@ public static class DownloadExecutionHunt
             [HuntFields.DownloadTime] = downloadUtc.ToString("O", CultureInfo.InvariantCulture),
             [HuntFields.DownloadUrl] = url,
             [HuntFields.DownloadPath] = downloadPath,
-            [HuntFields.DownloadBrowser] = BrowserDownload.Text(download, "WebBrowser"),
+            [HuntFields.DownloadBrowser] = observed.Browser,
+            [HuntFields.DownloadSources] = seenBy,
             [HuntFields.ExecutionTime] = run.TimeUtc.ToString("O", CultureInfo.InvariantCulture),
             [HuntFields.ExecutionPath] = run.Path,
             [HuntFields.ExecutionSources] = string.Join(", ", corroboratingSources),
             [HuntFields.Delay] = HuntFields.FormatDelay(delay)
         };
+        if (observed.Referrer.Length > 0)
+            fields[HuntFields.DownloadReferrer] = observed.Referrer;
         HuntFields.SetSource(fields, source);
         if (BrowserDownload.Text(source, "MachineName") is { Length: > 0 } machine)
             fields["MachineName"] = machine;

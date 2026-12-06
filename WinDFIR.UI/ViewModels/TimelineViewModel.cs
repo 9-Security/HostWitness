@@ -727,7 +727,7 @@ public class TimelineViewModel : BaseViewModel
         _filterPath = string.Empty;
         _filterByProcessKey = null;
         ResetLegend(clearCounts: true);
-        _classified = null;
+        _classified = new List<Classified>();
         _classifiedKey = null;
         SelectedEvent = null;
         Events.Clear();

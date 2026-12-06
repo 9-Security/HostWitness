@@ -432,14 +432,15 @@ public class SnapshotExporter : ISnapshotExporter
 
                         if (!copiedFiles.TryGetValue(sourceIdentity, out var relativePath))
                         {
-                            var fileName = Path.GetFileName(resolvedReference);
+                            // A stream path (x.exe:Zone.Identifier) must not name an alternate stream of the copy.
+                            var fileName = Path.GetFileName(resolvedReference).Replace(':', '_');
                             var destSubDir = GetArtifactDestinationSubDirectory(evidence.Source);
 
                             var destDir = Path.Combine(rawDir, destSubDir);
                             Directory.CreateDirectory(destDir);
 
                             var destPath = Path.Combine(destDir, $"{Guid.NewGuid()}_{fileName}");
-                            File.Copy(resolvedReference, destPath, true);
+                            CopyArtifact(resolvedReference, destPath);
 
                             relativePath = Path.GetRelativePath(snapshotDir, destPath)
                                 .Replace(Path.DirectorySeparatorChar, '/')
@@ -522,6 +523,24 @@ public class SnapshotExporter : ISnapshotExporter
         return false;
     }
 
+    /// <summary>Longest alternate data stream copied (bytes); MOTW streams are a few hundred.</summary>
+    private const int MaxStreamCopyBytes = 64 * 1024;
+
+    /// <summary>Copies a file, or the content of an alternate data stream (<c>file:stream</c>) into a plain file.</summary>
+    private static void CopyArtifact(string source, string destination)
+    {
+        if (!Path.GetFileName(source).Contains(':'))
+        {
+            File.Copy(source, destination, true);
+            return;
+        }
+        using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (input.Length > MaxStreamCopyBytes)
+            throw new IOException($"stream larger than {MaxStreamCopyBytes:N0} bytes");
+        using var output = new FileStream(destination, FileMode.Create, FileAccess.Write);
+        input.CopyTo(output);
+    }
+
     private static bool TryGetArtifactSourcePath(EvidenceRef evidence, out string artifactSourcePath)
     {
         artifactSourcePath = string.Empty;
@@ -537,6 +556,7 @@ public class SnapshotExporter : ISnapshotExporter
             case "ScheduledTask":
             case "PowerShellHistory":
             case "StartupFolder":
+            case "Motw":
             case "EvtxFile":
             case "SrumDb":
             case "BitsDb":
@@ -562,6 +582,7 @@ public class SnapshotExporter : ISnapshotExporter
             "ScheduledTask" => "tasks",
             "PowerShellHistory" => "powershell",
             "StartupFolder" => "startup",
+            "Motw" => "motw",
             "EvtxFile" => "evtx",
             "SrumDb" => "srum",
             "BitsDb" => "bits",
@@ -585,6 +606,7 @@ public class SnapshotExporter : ISnapshotExporter
             "ScheduledTask" => IsAllowedScheduledTaskFile(path),
             "PowerShellHistory" => fileName.Equals("ConsoleHost_history.txt", StringComparison.OrdinalIgnoreCase),
             "StartupFolder" => IsAllowedStartupFile(path),
+            "Motw" => path.EndsWith(":Zone.Identifier", StringComparison.OrdinalIgnoreCase),
             "EvtxFile" => fileName.EndsWith(".evtx", StringComparison.OrdinalIgnoreCase),
             "SrumDb" => fileName.EndsWith(".dat", StringComparison.OrdinalIgnoreCase),
             "BitsDb" => fileName.EndsWith(".db", StringComparison.OrdinalIgnoreCase) || fileName.EndsWith(".dat", StringComparison.OrdinalIgnoreCase),

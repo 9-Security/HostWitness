@@ -50,7 +50,7 @@ HostWitness.Agent.exe --sigma-check=規則資料夾
 - **--sigma**：採集結束後以內建 SigmaHQ 規則（2,088 條）比對事件記錄，命中以 `Category=Detection` 事件寫入 Snapshot，掃描摘要記於 manifest 的 `sigmaScan`。**--sigma=資料夾,...** 另外載入自訂規則（遞迴讀 `*.yml`/`*.yaml`；與內建同 `id` 者取代內建）。規則在採集**前**載入，資料夾有問題會先列出。同時執行內建關聯獵捕（下載後執行、持久化後執行，見 LIMITATIONS §27a／§27b），命中同樣寫入 Snapshot，摘要記於 manifest 的 `correlationHunts`。
 - **--sigma-check=資料夾**：只驗證規則資料夾、不採集；每個無法載入的檔案輸出一行 `SKIP<TAB>路徑<TAB>原因`。限制與不支援的語法見 [LIMITATIONS §27](LIMITATIONS.md)。
 
-**Provider 名稱（`--providers=` 用）**：`Process`（LiveProcess）、`Service`（LiveService）、`ProcessCrossCheck`（程序隱藏交叉比對）、`Net`（NetConnection）、`EventLog`、`RecentLnk`、`JumpList`、`BrowserHistory`、`ScheduledTask`、`PowerShellHistory`、`StartupFolder`、`Registry`（Live，需政策啟用）、`OfflineHive`、`ETW`。SRUM / BITS / WMI **不**走 `--providers=`，而是以上述 `--srum/--bits/--wmi` 檔案參數啟用。
+**Provider 名稱（`--providers=` 用）**：`Process`（LiveProcess）、`Service`（LiveService）、`ProcessCrossCheck`（程序隱藏交叉比對）、`Net`（NetConnection）、`EventLog`、`RecentLnk`、`JumpList`、`BrowserHistory`、`ScheduledTask`、`PowerShellHistory`、`StartupFolder`、`Motw`（網路標記）、`Registry`（Live，需政策啟用）、`OfflineHive`、`ETW`。SRUM / BITS / WMI **不**走 `--providers=`，而是以上述 `--srum/--bits/--wmi` 檔案參數啟用。
 
 ### 結束代碼（process exit code）
 
@@ -105,6 +105,7 @@ Agent 與 UI 共用**同一套 Providers**（`WinDFIR.Core` + `WinDFIR.Providers
 | `ScheduledTask` | 排程工作 XML | ✅ | **是** |
 | `PowerShellHistory` | PSReadLine 歷史 | ✅ | **是**（讀所有使用者） |
 | `StartupFolder` | Startup 資料夾持久化 | ✅ | **是**（完整列舉） |
+| `Motw` | 網路標記（`Zone.Identifier`） | ✅ | **是**（讀其他使用者） |
 | `OfflineHive` | 離線登錄檔 hive | ✅ | **是**（鎖定 hive 走 VSS） |
 | `Registry`（RegistrySearch） | Live 登錄檔 autorun/MRU | ⚠️ 政策關閉 | 否（預設機碼） |
 | `ETW`（ETWMonitor） | procmon 式即時活動 | ❌ `--etw` | **是** |
@@ -137,6 +138,8 @@ Agent 與 UI 共用**同一套 Providers**（`WinDFIR.Core` + `WinDFIR.Providers
 - **PowerShellHistory** — 每位使用者的 `…\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt`（讀所有使用者需管理員）。標記可疑 token（`-enc`、`frombase64string`、`downloadstring`、`iex`、`-w hidden`、`bypass`、`certutil`、`mimikatz` 等）。**無逐行時間戳**（以檔案 LastWrite 為錨）；信心 Medium（「記錄被接受的命令，非執行證明」）。
 - **StartupFolder** — All-Users `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup` + 每位使用者 `…\AppData\Roaming\…\Startup`（完整列舉需管理員）。`.lnk` 解析 TargetPath/Arguments/WorkingDirectory；跳過 `desktop.ini`。
 - **BrowserHistory** — Chromium 家族（Chrome/Chrome Beta/SxS、Edge/Beta/Dev/SxS、Brave/Beta/Nightly 的 `User Data\Default\History` 與 `Profile *\History`）、Opera（Stable/GX 的 `History`）、Firefox（`Mozilla\Firefox\Profiles\<profile>\places.sqlite`）。另**掃描所有使用者設定檔**（深度上限 8）並支援環境變數 `WINDFIR_BROWSER_HISTORY_PATHS` 覆寫。讀法：複製 DB(+`-wal`/`-shm`)到 `%TEMP%` 以 ReadOnly 開啟、每庫 `LIMIT 50000`。**讀其他使用者需管理員**。
+
+- **Motw** — 每位使用者的 `Downloads`、`Desktop`、`Documents`、`AppData\Local\Temp`、Outlook 附件快取裡檔案的 `Zone.Identifier` 資料流（區域、來源 URL、Referrer）；目前使用者的這些資料夾若被重新導向到設定檔外（OneDrive、資料磁碟）也會掃描。每個設定檔最多檢查 50,000 個檔案；事件時間為檔案建立時間。Snapshot 匯出時資料流內容存成 `raw/motw/<檔名>_Zone.Identifier`。見 LIMITATIONS §20a。
 
 #### 離線登錄檔
 

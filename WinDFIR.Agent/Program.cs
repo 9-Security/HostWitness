@@ -567,6 +567,8 @@ internal static class Program
             providers.Add(new PowerShellHistoryProvider());
         if (IncludeProvider("StartupFolder", providerFilter))
             providers.Add(new StartupFolderProvider());
+        if (IncludeProvider("Motw", providerFilter))
+            providers.Add(new MotwProvider());
         // SRUM is opt-in (high-volume historical data); --srum supplies the database path(s).
         if (hasSrum)
         {

@@ -147,7 +147,7 @@ public class DownloadExecutionHuntTests
 
         Assert.Empty(second.Detections);
         Assert.Equal(1, second.DuplicatesSkipped);
-        Assert.Contains("0 new detection(s) from 1 browser download(s) and 0 persistence entries", HuntRunner.FormatSummary(second));
+        Assert.Contains("0 new detection(s) from 1 download(s) and 0 persistence entries", HuntRunner.FormatSummary(second));
     }
 
     [Fact]

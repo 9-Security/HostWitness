@@ -71,7 +71,7 @@ New in v1.5.0:
 
 - **Detections view:** Sigma and hunt hits triaged by rule, level, ATT&CK tactic/technique or host, with the source event one click away.
 - **Timeline View redesign:** activity-over-time chart with detection and anomaly markers, range selection, class legend, gap column.
-- **Correlation hunt — download-then-execute:** browser downloads (Chromium, Firefox) linked to later execution (Prefetch, BAM, process starts), including programs run from a downloaded archive; evidence chain in the Detections view.
+- **Correlation hunt — download-then-execute:** downloads (Chromium/Firefox history, Mark of the Web `Zone.Identifier` streams, Sysmon 15) linked to later execution (Prefetch, BAM, process starts), including programs run from a downloaded archive; evidence chain in the Detections view.
 - **Correlation hunt — persistence-then-execute:** programs started by Run keys, services, scheduled tasks or Startup folders (outside the Windows/Program Files folders) that ran after the entry was set up, with how trustworthy the set-up time is (event log/TaskCache exact, key last-write approximate).
 
 ---

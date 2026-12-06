@@ -108,7 +108,7 @@ Live providers keep producing events until stopped; static providers enumerate t
 | Live system state | `LiveProcessProvider` (with token and Authenticode helpers), `NetConnectionProvider`, `LiveServiceProvider`, `ProcessApiCrossCheckProvider`, `BootIdProvider` |
 | Live activity | `ETWMonitorProvider` (process, file, registry, network subsets), `EventLogProvider` (live channels or offline `.evtx`) |
 | Registry | `OfflineHiveRegistryProvider` (default; SYSTEM/SOFTWARE/NTUSER/USRCLASS, via VSS or raw disk), `RegistrySearchProvider` (live, opt-in) |
-| File-system artifacts | `PrefetchProvider`, `JumpListProvider`, `RecentLnkProvider`, `BrowserHistoryProvider`, `ScheduledTaskProvider`, `StartupFolderProvider`, `PowerShellHistoryProvider` |
+| File-system artifacts | `PrefetchProvider`, `JumpListProvider`, `RecentLnkProvider`, `BrowserHistoryProvider`, `ScheduledTaskProvider`, `StartupFolderProvider`, `PowerShellHistoryProvider`, `MotwProvider` (Mark of the Web) |
 | Offline databases (opt-in) | `SrumProvider` (`SRUDB.dat`), `BitsProvider` (`qmgr.db`), `WmiProvider` (`OBJECTS.DATA`) |
 | Other | `ProcessMemoryDumper` (on-demand minidump/full dump, not a provider), `StubProvider` (test pipeline) |
 

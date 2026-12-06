@@ -14,6 +14,8 @@ public static class HuntFields
     public const string DownloadUrl = "HuntDownloadUrl";
     public const string DownloadPath = "HuntDownloadPath";
     public const string DownloadBrowser = "HuntDownloadBrowser";
+    public const string DownloadReferrer = "HuntDownloadReferrer";
+    public const string DownloadSources = "HuntDownloadSources";
     public const string Persistence = "HuntPersistence";
     public const string PersistenceCommand = "HuntPersistenceCommand";
     public const string PersistenceTime = "HuntPersistenceTime";
@@ -35,6 +37,8 @@ public static class HuntFields
         (DownloadUrl, "From URL"),
         (DownloadPath, "Saved to"),
         (DownloadBrowser, "Browser"),
+        (DownloadReferrer, "Referrer"),
+        (DownloadSources, "Download seen by"),
         (Persistence, "Persistence"),
         (PersistenceCommand, "Command"),
         (PersistenceTime, "Set up (UTC)"),
