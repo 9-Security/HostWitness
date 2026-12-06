@@ -35,6 +35,9 @@ public partial class MainWindow
     /// <summary>Offline loads into the live session, written to the next export as <c>offlineSources</c>.</summary>
     private readonly List<OfflineSourceStatus> _offlineLoads = new();
 
+    /// <summary>Collection warnings seen this session, written to the next export as <c>collectionWarnings</c>.</summary>
+    private readonly SessionWarningLog _sessionWarnings = new();
+
     /// <summary>
     /// Records the load and returns text for the completion dialog listing any file that failed or lost records,
     /// with the icon to use (warning when evidence is incomplete).

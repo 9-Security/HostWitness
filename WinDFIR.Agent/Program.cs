@@ -208,33 +208,22 @@ internal static class Program
         string bundlePath;
         try
         {
-            var manifestExtras = CollectionMetadataBuilder.BuildBaseManifestExtras(
-                settings,
-                executionContext: "agent_headless",
-                useVssSnapshots: exporter.UseVssSnapshots,
-                enabledProviders: providers.Select(p => p.GetType().Name),
-                collectSeconds: collectSeconds);
-            manifestExtras["toolVersion"] = ToolVersionProvider.GetCurrentVersion(typeof(Program));
-            if (sigmaManifest is not null)
-                manifestExtras[SigmaDetectionService.ManifestKey] = sigmaManifest;
-            if (offlineSources.Count > 0)
-                manifestExtras[CollectionTrustAssessor.OfflineSourcesKey] = OfflineSourceManifest.Build(offlineSources);
-            manifestExtras[CollectionTrustAssessor.IndexEvictedEventsKey] = evictedEvents;
-            manifestExtras[CollectionTrustAssessor.ProvidersAbandonedKey] = abandoned.ToList();
-            var liveEventLog = providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
-            if (liveEventLog is not null)
-            {
-                manifestExtras[CollectionTrustAssessor.EventLogChannelsKey] = EventLogProvider.BuildChannelManifest(liveEventLog.LiveChannelReads);
-                manifestExtras[CollectionTrustAssessor.EventLogReadCompleteKey] = liveEventLog.LiveReadFinished;
-            }
-            if (collectionWarnings.Count > 0)
-                manifestExtras[CollectionTrustAssessor.CollectionWarningsKey] = collectionWarnings;
-
-            var exportOptions = new SnapshotExportOptions
-            {
-                ManifestExtras = manifestExtras,
-                SourceEventCount = index.EventCount
-            };
+            var exportOptions = CollectionManifestBuilder.BuildExportOptions(
+                new CollectionManifestInputs
+                {
+                    Settings = settings,
+                    ExecutionContext = "agent_headless",
+                    Providers = providers,
+                    ToolVersion = ToolVersionProvider.GetCurrentVersion(typeof(Program)),
+                    UseVssSnapshots = exporter.UseVssSnapshots,
+                    CollectSeconds = collectSeconds,
+                    SigmaManifest = sigmaManifest,
+                    OfflineSources = offlineSources,
+                    IndexEvictedEvents = evictedEvents,
+                    ProvidersAbandoned = abandoned.ToList(),
+                    CollectionWarnings = collectionWarnings
+                },
+                sourceEventCount);
             bundlePath = await exporter.ExportAsync(index, outputDir, exportOptions);
         }
         catch (Exception ex)

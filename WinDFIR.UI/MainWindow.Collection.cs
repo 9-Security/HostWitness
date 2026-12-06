@@ -362,6 +362,7 @@ public partial class MainWindow
         if (CollectionWarningsTextBlock == null)
             return;
         var messages = CollectionWarnings.SnapshotAndClear();
+        _sessionWarnings.AddRange(messages); // kept for the next export (manifest collectionWarnings)
         if (messages.Length == 0)
         {
             CollectionWarningsTextBlock.Visibility = Visibility.Collapsed;

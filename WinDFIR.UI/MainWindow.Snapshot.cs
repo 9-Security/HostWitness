@@ -302,73 +302,23 @@ public partial class MainWindow
         }
     }
 
-    private SnapshotExportOptions? BuildSnapshotExportOptions(long? sourceEventCount = null, PreflightReport? preflightReport = null)
-    {
-        var etwProvider = _providers.OfType<IEtwThrottleStatsProvider>().FirstOrDefault();
-        var etwStats = etwProvider?.GetEtwThrottleStats();
-        var useVssSnapshots = _snapshotExporter is SnapshotExporter exporter && exporter.UseVssSnapshots;
-        var extras = CollectionMetadataBuilder.BuildBaseManifestExtras(
-            _runtimeSettings,
-            executionContext: "ui_interactive",
-            useVssSnapshots: useVssSnapshots,
-            enabledProviders: _providers.Select(p => p.GetType().Name),
-            preflightReport: preflightReport);
-        extras["toolVersion"] = ToolVersionProvider.GetCurrentVersion(typeof(MainWindow));
-        if (_lastSigmaManifest is not null)
-            extras[WinDFIR.Core.Detection.Sigma.SigmaDetectionService.ManifestKey] = _lastSigmaManifest;
-        if (_offlineLoads.Count > 0)
-            extras[CollectionTrustAssessor.OfflineSourcesKey] = OfflineSourceManifest.Build(_offlineLoads);
-        if (_index is InMemoryActivityIndex liveIndex)
-            extras[CollectionTrustAssessor.IndexEvictedEventsKey] = liveIndex.EvictedEvents;
-        // An export taken while the one-shot live event log read is still running is marked incomplete.
-        var liveEventLog = _providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);
-        if (liveEventLog is not null)
-        {
-            extras[CollectionTrustAssessor.EventLogChannelsKey] = EventLogProvider.BuildChannelManifest(liveEventLog.LiveChannelReads);
-            extras[CollectionTrustAssessor.EventLogReadCompleteKey] = liveEventLog.LiveReadFinished;
-        }
-
-        if (etwStats != null && etwStats.TotalDrops.Count > 0)
-            extras["etwTotalDrops"] = etwStats.TotalDrops;
-
-        var uiDroppedTotal = Interlocked.Read(ref _uiDroppedEvents);
-        extras["uiBackpressureDroppedTotal"] = uiDroppedTotal;
-        extras["knownLimitations"] = new[]
-        {
-            "File locking: VSS snapshot used where possible; fallback to live path. Admin + VSS service required.",
-            "Rootkit/API hooking: Results may be affected if raw registry/MFT parsing is not used; live API can be hooked.",
-            "ETW throttling: High-frequency events may be dropped; see etwTotalDrops in this manifest if present.",
-            "UI backpressure: when UI queue is saturated, excess UI-render events are dropped; see uiBackpressureDroppedTotal."
-        };
-        return new SnapshotExportOptions
-        {
-            ManifestExtras = extras,
-            SourceEventCount = sourceEventCount,
-            CollectionSummaryExtras = BuildSnapshotCollectionSummaryExtras(preflightReport, etwStats, uiDroppedTotal)
-        };
-    }
-
-    private static IReadOnlyDictionary<string, object?> BuildSnapshotCollectionSummaryExtras(
-        PreflightReport? preflightReport,
-        EtwThrottleStats? etwStats,
-        long uiDroppedTotal)
-    {
-        var extras = new Dictionary<string, object?>
-        {
-            ["uiBackpressureDroppedTotal"] = uiDroppedTotal
-        };
-
-        if (preflightReport != null)
-        {
-            extras["preflightWarningCount"] = preflightReport.Warnings.Length;
-            extras["preflightErrorCount"] = preflightReport.Errors.Length;
-        }
-
-        // Always emit the total (even 0) so a reader can distinguish "0 drops" from "not recorded".
-        extras["etwDroppedEventTotal"] = etwStats?.TotalDrops.Values.Sum(static value => (long)value) ?? 0L;
-
-        return extras;
-    }
+    private SnapshotExportOptions BuildSnapshotExportOptions(long? sourceEventCount = null, PreflightReport? preflightReport = null) =>
+        CollectionManifestBuilder.BuildExportOptions(
+            new CollectionManifestInputs
+            {
+                Settings = _runtimeSettings,
+                ExecutionContext = "ui_interactive",
+                Providers = _providers,
+                ToolVersion = ToolVersionProvider.GetCurrentVersion(typeof(MainWindow)),
+                UseVssSnapshots = _snapshotExporter is SnapshotExporter exporter && exporter.UseVssSnapshots,
+                Preflight = preflightReport,
+                SigmaManifest = _lastSigmaManifest,
+                OfflineSources = _offlineLoads,
+                IndexEvictedEvents = _index is InMemoryActivityIndex liveIndex ? liveIndex.EvictedEvents : null,
+                CollectionWarnings = _sessionWarnings.Snapshot(),
+                UiDroppedEvents = Interlocked.Read(ref _uiDroppedEvents)
+            },
+            sourceEventCount);
 
     private PreflightReport BuildSnapshotPreflightReport(string outputDirectory)
     {
@@ -383,96 +333,18 @@ public partial class MainWindow
 
     private static bool ShowSnapshotPreflightGate(PreflightReport report)
     {
-        if (report.HasErrors)
+        var outcome = SnapshotPreflightGate.Evaluate(report);
+        switch (outcome.Decision)
         {
-            MessageBox.Show(
-                BuildSnapshotPreflightMessage(report, includeContinuePrompt: false),
-                "Export Snapshot Preflight",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return false;
+            case SnapshotPreflightGate.Decision.Block:
+                MessageBox.Show(outcome.Message, "Export Snapshot Preflight", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            case SnapshotPreflightGate.Decision.Confirm:
+                return MessageBox.Show(outcome.Message, "Export Snapshot Preflight", MessageBoxButton.OKCancel, MessageBoxImage.Warning)
+                    == MessageBoxResult.OK;
+            default:
+                return true;
         }
-
-        var operationalWarnings = new List<string>();
-        if (report.OutputDirectoryWritable == false)
-            operationalWarnings.Add("Output directory is not writable.");
-
-        if (report.AvailableFreeSpaceBytes.HasValue
-            && report.AvailableFreeSpaceBytes.Value < report.MinimumRecommendedFreeSpaceBytes)
-        {
-            operationalWarnings.Add(
-                $"Available free space is below the recommended minimum ({FormatBytes(report.AvailableFreeSpaceBytes.Value)} available).");
-        }
-
-        if (report.UseVssSnapshots && !report.VssServiceRunning)
-            operationalWarnings.Add("VSS-backed export is enabled, but the Volume Shadow Copy service is not running.");
-
-        if (report.UseVssSnapshots && !report.IsAdministrator)
-            operationalWarnings.Add("Administrator privileges are recommended for VSS-backed export.");
-
-        var warnings = PreflightReportBuilder.MergeWarnings(report.Warnings, operationalWarnings);
-        if (warnings.Length == 0)
-            return true;
-
-        MessageBoxResult result = MessageBox.Show(
-            BuildSnapshotPreflightMessage(report, includeContinuePrompt: true, additionalWarnings: operationalWarnings),
-            "Export Snapshot Preflight",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Warning);
-        return result == MessageBoxResult.OK;
-    }
-
-    private static string BuildSnapshotPreflightMessage(
-        PreflightReport report,
-        bool includeContinuePrompt,
-        IReadOnlyCollection<string>? additionalWarnings = null)
-    {
-        var lines = new List<string>();
-        if (report.Errors.Length > 0)
-        {
-            lines.Add("Preflight errors:");
-            lines.AddRange(report.Errors.Select(error => $"- {error}"));
-        }
-
-        var warnings = PreflightReportBuilder.MergeWarnings(report.Warnings, additionalWarnings);
-        if (warnings.Length > 0)
-        {
-            if (lines.Count > 0)
-                lines.Add(string.Empty);
-
-            lines.Add("Preflight warnings:");
-            lines.AddRange(warnings.Select(warning => $"- {warning}"));
-        }
-
-        if (!string.IsNullOrWhiteSpace(report.OutputDirectory))
-        {
-            if (lines.Count > 0)
-                lines.Add(string.Empty);
-
-            lines.Add($"Output directory: {report.OutputDirectory}");
-        }
-
-        if (includeContinuePrompt)
-        {
-            lines.Add(string.Empty);
-            lines.Add("Continue export?");
-        }
-
-        return string.Join(Environment.NewLine, lines);
-    }
-
-    private static string FormatBytes(long value)
-    {
-        string[] units = { "B", "KB", "MB", "GB", "TB" };
-        double size = value;
-        int unitIndex = 0;
-        while (size >= 1024 && unitIndex < units.Length - 1)
-        {
-            size /= 1024;
-            unitIndex++;
-        }
-
-        return $"{size:0.##} {units[unitIndex]}";
     }
 
     private async void PublishToCaseRepositoryMenuItem_Click(object sender, RoutedEventArgs e)

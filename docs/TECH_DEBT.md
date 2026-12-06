@@ -150,7 +150,12 @@
 
 **影響**：這些流程無法單元測試（目前 UI 相關測試只涵蓋 pure helper，例如 merged MFT 的 `BuildMergedEntries`）；功能交錯，修改一處容易影響他處。
 
-**建議**：見「中長期排程」優先 1。下一階段把下列邊界抽成可測試的服務：
+**第二階段進度（2026-12-06）**：
+- ✅ `CollectionManifestBuilder`（Providers）：Agent 與 UI 共用的 manifest 欄位建構，取代兩邊各自的程式。順帶修正已出現的差異：Agent manifest 補上 `knownLimitations`、`etwTotalDrops`（啟用 ETW 時）與 `collectionSummary.etwDroppedEventTotal`；UI 匯出補上 `collectionWarnings`（`SessionWarningLog` 保留整個 session 的警告，狀態列仍只顯示最新）。
+- ✅ `SnapshotPreflightGate`（Core）：匯出前檢查的判斷與訊息文字，UI 只負責顯示 MessageBox。
+- ✅ 關閉時是否儲存 session 改為詢問（`DecideSessionCloseAction`），不再每次啟動都提示還原。
+
+**建議**：見「中長期排程」優先 1。接下來把下列邊界抽成可測試的服務：
 - provider 啟停 + 事件正規化進 index 的管線（Agent 已有相同流程，可共用一個 Core 服務）；
 - snapshot 開啟流程（verify → import → trust report）；
 - publish 流程（`ArtifactSinkFactory` + 進度回報）。
