@@ -146,7 +146,7 @@
 | `MainWindow.Snapshot.cs` | snapshot 開啟／關閉、SQLite、Collection Trust、匯出（選項、preflight）、case repository 發布 | 627 |
 | `MainWindow.OfflineLoads.cs` | File ▸ Load 四種離線來源（共用一個 `LoadOfflineSourceAsync`，原為四份重複程式） | 218 |
 | `MainWindow.Tools.cs` | 結束、設定、Registry 搜尋、診斷匯出、About | 160 |
-| `MainWindow.Sigma.cs` | Sigma 掃描 | 103 |
+| `MainWindow.Sigma.cs` | Sigma 掃描、Detections 分頁跳回 Timeline | 119 |
 
 **仍待處理**：上述仍是 code-behind，無法單元測試。內容包含：live index 與 provider 生命週期、UI 事件佇列與刷新計時器、snapshot 開啟（完整性驗證、匯入、trust window）與匯出、SQLite 匯出／載入、session 儲存／還原、case repository 發布、cross-source 觸發、狀態列診斷（ETW drop、UI backpressure、`LiveCollectionAssessor`）。
 

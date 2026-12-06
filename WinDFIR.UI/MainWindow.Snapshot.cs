@@ -76,7 +76,7 @@ public partial class MainWindow
 
             _snapshotPath = loaded.FolderPath;
 
-            TimelineViewControl?.SetSnapshotIndex(index);
+            SetAnalysisIndex(index);
 
             CloseSnapshotMenuItem.Visibility = Visibility.Visible;
 
@@ -175,7 +175,7 @@ public partial class MainWindow
             var index = new SnapshotActivityIndex(events);
             _snapshotIndex = index;
             _snapshotPath = dialog.FileName;
-            TimelineViewControl?.SetSnapshotIndex(index);
+            SetAnalysisIndex(index);
             CloseSnapshotMenuItem.Visibility = Visibility.Visible;
             _mainViewModel.SelectedDynamicTabIndex = 0;
             if (DynamicTabControl != null)
@@ -228,12 +228,19 @@ public partial class MainWindow
             MessageBox.Show($"Analysis failed: {ex.Message}", "Cross-Source Anomalies", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+    /// <summary>Point the views that follow the open snapshot (Timeline, Detections) at <paramref name="index"/>.</summary>
+    private void SetAnalysisIndex(IActivityIndex index)
+    {
+        TimelineViewControl?.SetSnapshotIndex(index);
+        DetectionsViewControl?.SetIndex(index);
+    }
+
     private void CloseSnapshotMenuItem_Click(object sender, RoutedEventArgs e)
     {
         _snapshotIndex = null;
         _snapshotPath = null;
         _lastTrustReport = null;
-        TimelineViewControl?.SetSnapshotIndex(_index);
+        SetAnalysisIndex(_index);
         CloseSnapshotMenuItem.Visibility = Visibility.Collapsed;
         CollectionTrustMenuItem.Visibility = Visibility.Collapsed;
         TimelineViewControl?.Refresh();

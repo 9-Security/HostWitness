@@ -75,7 +75,7 @@ The items below are **planned strengthening targets** for future versions—not 
 
 ### P1 — High priority
 
-- **Analyst-first pivots / detection:** Sigma matching now ships; next are a dedicated Detections view (triage by rule/level/ATT&CK tag, jump to the source event) and built-in workflows such as **new dropped executables**, **first execution after persistence**, and **download-then-execute**.
+- **Analyst-first pivots / detection:** Sigma matching and a dedicated Detections view (triage by rule/level/ATT&CK tactic and technique/host, jump to the source event) now ship; next are built-in workflows such as **new dropped executables**, **first execution after persistence**, and **download-then-execute**.
 - **Trusted distribution:** code signing from a recognized CA (open-source signing is planned) so released binaries no longer trigger the "unknown publisher" warning.
 
 ### P2 — Medium priority

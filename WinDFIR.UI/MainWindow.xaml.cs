@@ -152,6 +152,8 @@ public partial class MainWindow : Window
             VssSnapshotService.IsRunningAsAdmin(),
             LiveRegistryProviderActive: _registryProvider != null));
         var eventLogView = new EventLogView(_index);
+        var detectionsView = new DetectionsView(_index);
+        detectionsView.ShowSourceRequested += ShowDetectionSourceInTimeline;
         var networkView = new NetworkView(_index);
         var liveStreamView = new LiveStreamView(_index);
         var browsingHistoryView = new BrowsingHistoryView(_index);
@@ -170,6 +172,7 @@ public partial class MainWindow : Window
         _viewRegistry.RegisterStaticView("Amcache", amcacheView);
         _viewRegistry.RegisterStaticView("Autorun", autorunView);
         _viewRegistry.RegisterStaticView("EventLog", eventLogView);
+        _viewRegistry.RegisterStaticView("Detections", detectionsView);
         _viewRegistry.RegisterStaticView("Network", networkView);
         _viewRegistry.RegisterStaticView("BrowsingHistory", browsingHistoryView);
         _viewRegistry.RegisterStaticView("MFT", mftView);
@@ -267,6 +270,7 @@ public partial class MainWindow : Window
     private AmcacheView? AmcacheViewControl => _viewRegistry.GetStaticView("Amcache") as AmcacheView;
     private AutorunView? AutorunViewControl => _viewRegistry.GetStaticView("Autorun") as AutorunView;
     private EventLogView? EventLogViewControl => _viewRegistry.GetStaticView("EventLog") as EventLogView;
+    private DetectionsView? DetectionsViewControl => _viewRegistry.GetStaticView("Detections") as DetectionsView;
     private NetworkView? NetworkViewControl => _viewRegistry.GetStaticView("Network") as NetworkView;
     private LiveStreamView? LiveStreamViewControl => _viewRegistry.GetDynamicView("LiveStream") as LiveStreamView;
     private BrowsingHistoryView? BrowsingHistoryViewControl => _viewRegistry.GetStaticView("BrowsingHistory") as BrowsingHistoryView;
@@ -357,6 +361,7 @@ public partial class MainWindow : Window
             else if (StaticTabControl.SelectedItem == AmcacheTab) AmcacheViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == AutorunTab) AutorunViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == EventLogTab) EventLogViewControl?.Refresh();
+            else if (StaticTabControl.SelectedItem == DetectionsTab) DetectionsViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == NetworkTab) NetworkViewControl?.Refresh();
             else if (StaticTabControl.SelectedItem == BrowsingHistoryTab) BrowsingHistoryViewControl?.Refresh();
         }

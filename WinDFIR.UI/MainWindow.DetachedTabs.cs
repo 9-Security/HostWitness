@@ -218,6 +218,7 @@ public partial class MainWindow
         if (StaticTabControl?.SelectedItem == AmcacheTab) return "Amcache";
         if (StaticTabControl?.SelectedItem == AutorunTab) return "Autorun";
         if (StaticTabControl?.SelectedItem == EventLogTab) return "EventLog";
+        if (StaticTabControl?.SelectedItem == DetectionsTab) return "Detections";
         if (StaticTabControl?.SelectedItem == NetworkTab) return "Network";
         if (StaticTabControl?.SelectedItem == BrowsingHistoryTab) return "BrowsingHistory";
         if (StaticTabControl?.SelectedItem == MftTab) return "MFT";
@@ -235,6 +236,7 @@ public partial class MainWindow
             "Amcache" => "Amcache",
             "Autorun" => "Autorun",
             "EventLog" => "Event Log",
+            "Detections" => "Detections",
             "Network" => "Netstat",
             "BrowsingHistory" => "Browsing History",
             "MFT" => "MFT",
@@ -257,6 +259,7 @@ public partial class MainWindow
             "Amcache" => AmcacheTab,
             "Autorun" => AutorunTab,
             "EventLog" => EventLogTab,
+            "Detections" => DetectionsTab,
             "Network" => NetworkTab,
             "BrowsingHistory" => BrowsingHistoryTab,
             "MFT" => MftTab,

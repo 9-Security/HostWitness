@@ -250,6 +250,35 @@ public class TimelineViewModel : BaseViewModel
         Refresh();
     }
 
+    /// <summary>
+    /// Shows <paramref name="target"/> with <paramref name="context"/> of surrounding activity on each side: clears
+    /// every other filter, sets the time range, refreshes once and selects the event (e.g. a detection's source).
+    /// </summary>
+    public void FocusEvent(ActivityEvent target, TimeSpan context)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        var at = target.Timestamp;
+        _startTime = at - DateTime.MinValue > context ? at - context : DateTime.MinValue;
+        _endTime = DateTime.MaxValue - at > context ? at + context : DateTime.MaxValue;
+        _filterText = string.Empty;
+        _filterCategory = string.Empty;
+        _filterAction = string.Empty;
+        _filterProcessName = string.Empty;
+        _filterPath = string.Empty;
+        _filterByProcessKey = null;
+        foreach (var name in new[]
+                 {
+                     nameof(StartTime), nameof(EndTime), nameof(FilterText), nameof(FilterCategory), nameof(FilterAction),
+                     nameof(FilterProcessName), nameof(FilterPath), nameof(FilterByProcessKey), nameof(ProcessFilterLabel),
+                     nameof(HasProcessFilter)
+                 })
+            OnPropertyChanged(name);
+
+        Refresh();
+        // Refresh re-selects by timestamp + summary; select the exact instance when it is listed.
+        SelectedEvent = Events.FirstOrDefault(e => ReferenceEquals(e, target)) ?? SelectedEvent;
+    }
+
     /// <summary>Clear process drill-down filter and refresh.</summary>
     public void ClearProcessFilter()
     {

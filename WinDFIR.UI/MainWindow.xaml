@@ -118,6 +118,7 @@
             <TabItem Header="Amcache" Name="AmcacheTab" Tag="Amcache" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Autorun" Name="AutorunTab" Tag="Autorun" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Event Log" Name="EventLogTab" Tag="EventLog" ContextMenu="{StaticResource StaticTabContextMenu}"/>
+            <TabItem Header="Detections" Name="DetectionsTab" Tag="Detections" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Netstat" Name="NetworkTab" Tag="Network" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="Browsing History" Name="BrowsingHistoryTab" Tag="BrowsingHistory" ContextMenu="{StaticResource StaticTabContextMenu}"/>
             <TabItem Header="MFT" Name="MftTab" Tag="MFT" ContextMenu="{StaticResource StaticTabContextMenu}"/>

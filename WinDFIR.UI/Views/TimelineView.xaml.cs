@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -44,6 +45,20 @@ public partial class TimelineView : UserControl
     public void ApplyProcessFilter(ProcessKey processKey)
     {
         _viewModel.ApplyProcessFilter(processKey);
+    }
+
+    /// <summary>Show <paramref name="target"/> in context (± <paramref name="context"/>), selected and scrolled into view.</summary>
+    public void FocusEvent(ActivityEvent target, TimeSpan context)
+    {
+        _viewModel.FocusEvent(target, context);
+        FilterTextBox.Clear();
+        SyncDatePickersFromViewModel();
+        if (_viewModel.SelectedEvent is { } selected)
+        {
+            // The grid may not have generated its rows yet right after the tab switch.
+            Dispatcher.BeginInvoke(() => TimelineDataGrid.ScrollIntoView(selected),
+                System.Windows.Threading.DispatcherPriority.Loaded);
+        }
     }
 
     public void Clear()

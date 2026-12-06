@@ -58,9 +58,13 @@ public partial class MainWindow
             Mouse.OverrideCursor = null;
             MessageBox.Show(
                 SigmaDetectionService.FormatSummary(ruleSet, result) +
-                (result.Detections.Count > 0 ? "\n\nDetections are in the Timeline under Category = Detection." : ""),
+                (result.Detections.Count > 0
+                    ? "\n\nThe Detections tab groups them by rule, level and ATT&CK tag. They are also in the Timeline under Category = Detection."
+                    : ""),
                 "Sigma Detection Scan", MessageBoxButton.OK,
                 result.Detections.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+            if (result.Detections.Count > 0 && StaticTabControl != null)
+                StaticTabControl.SelectedItem = DetectionsTab;
         }
         catch (Exception ex)
         {
@@ -95,9 +99,21 @@ public partial class MainWindow
             var existing = _snapshotIndex.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue);
             var rebuilt = new SnapshotActivityIndex(existing.Concat(detections.Select(ActivityEventNormalizer.Normalize)));
             _snapshotIndex = rebuilt;
-            TimelineViewControl?.SetSnapshotIndex(rebuilt);
+            SetAnalysisIndex(rebuilt);
         }
 
         TimelineViewControl?.Refresh();
+        DetectionsViewControl?.Refresh();
     }
+
+    /// <summary>Detections view → Timeline, showing the detection's source event with surrounding activity.</summary>
+    private void ShowDetectionSourceInTimeline(ActivityEvent sourceEvent)
+    {
+        if (DynamicTabControl != null)
+            DynamicTabControl.SelectedItem = TimelineTab; // selection handler swaps the shared content area
+        TimelineViewControl?.FocusEvent(sourceEvent, DetectionTimelineContext);
+    }
+
+    /// <summary>Activity shown on each side of a detection's source event when jumping to the Timeline.</summary>
+    private static readonly TimeSpan DetectionTimelineContext = TimeSpan.FromMinutes(5);
 }

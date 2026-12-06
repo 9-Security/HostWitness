@@ -17,7 +17,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// <summary>Static tab keys in TabControl order: SystemInfo, StaticProcess, RecentFiles, ...</summary>
     public static readonly IReadOnlyList<string> StaticTabKeys = new[]
     {
-        "SystemInfo", "StaticProcess", "RecentFiles", "Prefetch", "Amcache", "Autorun", "EventLog", "Network", "BrowsingHistory", "MFT"
+        "SystemInfo", "StaticProcess", "RecentFiles", "Prefetch", "Amcache", "Autorun", "EventLog", "Detections", "Network", "BrowsingHistory", "MFT"
     };
 
     private int _selectedDynamicTabIndex = -1;
