@@ -155,7 +155,7 @@
 **第二階段進度（2026-12-06）**：
 - ✅ `CollectionManifestBuilder`（Providers）：Agent 與 UI 共用的 manifest 欄位建構，取代兩邊各自的程式。順帶修正已出現的差異：Agent manifest 補上 `knownLimitations`、`etwTotalDrops`（啟用 ETW 時）與 `collectionSummary.etwDroppedEventTotal`；UI 匯出補上 `collectionWarnings`（`SessionWarningLog` 保留整個 session 的警告，狀態列仍只顯示最新）。
 - ✅ `SnapshotPreflightGate`（Core）：匯出前檢查的判斷與訊息文字，UI 只負責顯示 MessageBox。
-- ✅ `ProviderSession`（Providers）：Agent 與 UI 共用的 provider 生命週期（事件經各自的 gate 正規化後轉送、啟動與 rollback、限時停止、卸離與釋放；被放棄的 provider 不呼叫 Dispose，以免卡住）。UI 關閉時改為每個 provider 最多等 15 秒，逾時者記入 app log 並提示。
+- ✅ `ProviderSession`（Providers）：Agent 與 UI 共用的 provider 生命週期（事件經各自的 gate 正規化後轉送、啟動與 rollback、限時停止、卸離與釋放；被放棄的 provider 不呼叫 Dispose，以免卡住）。UI 關閉時每個 provider 最多等 15 秒、全部合計 30 秒（時間用完後剩下的一起再給 2 秒），逾時者記入 app log 並提示；釋放 provider 也有時間上限（預設合計 10 秒，Agent 同樣適用），逾時者不再等待並回報。（2026-12-06 code review 後續）
 - ✅ `SnapshotOpenService`（Core）：snapshot 開啟流程（解析 bundle 一次 → 驗證完整性 → 匯入 → 評估 trust，全部針對同一資料夾），分成 `VerifyAsync`／`LoadAsync` 兩步，讓 UI 在中間詢問；完整性警告文字為純函式（並過濾 issue 中的控制字元）。
 - ✅ `CaseRepositoryPublisher`（Core）：發布到 case repository（建立 sink、管理 `HttpClient`、例外轉為失敗結果、結果文字），Agent 與 UI 共用相同措辭；issue 文字（可能來自遠端 intake 伺服器）一律過濾並限長。
 - ✅ 關閉時是否儲存 session 改為詢問（`DecideSessionCloseAction`），不再每次啟動都提示還原。
@@ -252,7 +252,7 @@
 - M4／M5：新增 `TextSanitizer`（控制字元與雙向文字字元），用於 Agent 主控台輸出、`CollectionWarnings` 與 Collection Trust 顯示的所有值。
 - M6：`CollectionWarnings` 上限 500 則、每則 500 字；Collection Trust 新增「Collection warnings」黃燈；匯出後的警告也會印出。
 - L2：`--offline-timeout` 限 0–4,000,000。L3：取不到頻道總筆數時以是否套用視窗判斷截斷。L4：UI 載入離線檔顯示逐檔結果，並寫入匯出的 `offlineSources` 與 `indexEvictedEvents`。L5：腳本訊息與狀態欄位改為 `evidenceIncomplete`／`done_evidence_incomplete`。
-- L1（已修正）：`StopProvidersAsync(providers, stopTimeout)` 每個 provider 最多等 60 秒，停止在自己的 task 上執行（同步卡住也不影響）；逾時者列入 `ProviderStopResult.TimedOut`。Agent 以 `ProviderEventGate` 轉送每個 provider 的事件，停止步驟後關閉，被放棄的執行緒之後產生的事件不會進入 index；結束代碼 `5`、manifest `providersAbandoned`、Collection Trust「Provider shutdown」。被放棄的讀取執行緒與檔案 handle 留到程序結束（provider 都在背景 thread-pool 上，不會讓程序無法結束）。UI 關閉時原本使用無上限的停止，已於 2026-12-06 改為每個 provider 最多 15 秒（`ProviderSession`，見 §6）。
+- L1（已修正）：`StopProvidersAsync(providers, stopTimeout)` 每個 provider 最多等 60 秒，停止在自己的 task 上執行（同步卡住也不影響）；逾時者列入 `ProviderStopResult.TimedOut`。Agent 以 `ProviderEventGate` 轉送每個 provider 的事件，停止步驟後關閉，被放棄的執行緒之後產生的事件不會進入 index；結束代碼 `5`、manifest `providersAbandoned`、Collection Trust「Provider shutdown」。被放棄的讀取執行緒與檔案 handle 留到程序結束（provider 都在背景 thread-pool 上，不會讓程序無法結束）。UI 關閉時原本使用無上限的停止，已於 2026-12-06 改為每個 provider 最多 15 秒、合計 30 秒（`ProviderSession`，見 §6）。
 - **未處理**：L6 採集前檢查與解析之間的時間差（影響無害）。
 
 ---
