@@ -55,7 +55,7 @@ public static class TimelineGroups
 
     public static TimelineGroup Classify(ActivityEvent activityEvent)
     {
-        if (SigmaScanner.IsDetection(activityEvent))
+        if (WinDFIR.Core.Detection.DetectionEvents.IsDetection(activityEvent))
             return TimelineGroup.Detection;
         return ByCategory.TryGetValue(activityEvent.Category ?? "", out var group) ? group : TimelineGroup.Other;
     }

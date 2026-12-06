@@ -4,8 +4,8 @@ using WinDFIR.Core.Entities;
 namespace WinDFIR.Core.Detection;
 
 /// <summary>
-/// Read-only view of one Sigma detection event (<see cref="SigmaScanner.IsDetection"/>), with the rule metadata
-/// and the key of the matched event-log record parsed out of <see cref="ActivityEvent.Fields"/>. Field values are
+/// Read-only view of one detection event (<see cref="DetectionEvents.IsDetection"/>: a Sigma match or a correlation
+/// hunt), with the rule metadata and the key of the matched record parsed out of <see cref="ActivityEvent.Fields"/>. Field values are
 /// read as text because a snapshot round trip can change their CLR types (e.g. long → string).
 /// </summary>
 public sealed class DetectionRecord
@@ -31,7 +31,26 @@ public sealed class DetectionRecord
         RecordId = Text("RecordId");
         MachineName = Text("MachineName");
         Source = Text("Source");
+        IsCorrelation = DetectionEvents.IsCorrelation(detection);
+        EvidenceChain = Hunts.HuntFields.Chain
+            .Select(c => (c.Label, Value: Text(c.Field)))
+            .Where(c => c.Value.Length > 0)
+            .ToList();
+        SourceTimestamp = Text(Hunts.HuntFields.SourceTimestamp);
+        SourceCategory = Text(Hunts.HuntFields.SourceCategory);
+        SourceSummary = Text(Hunts.HuntFields.SourceSummary);
     }
+
+    /// <summary>Raised by a built-in correlation hunt rather than a Sigma rule.</summary>
+    public bool IsCorrelation { get; }
+
+    /// <summary>A hunt's evidence (e.g. downloaded from / saved to / executed after), label and value; empty for Sigma.</summary>
+    public IReadOnlyList<(string Label, string Value)> EvidenceChain { get; }
+
+    // Key of the event a hunt detection is anchored on (the execution), copied by the hunt.
+    public string SourceTimestamp { get; }
+    public string SourceCategory { get; }
+    public string SourceSummary { get; }
 
     public ActivityEvent Event { get; }
     public DateTime Timestamp => Event.Timestamp;
@@ -63,7 +82,7 @@ public sealed class DetectionRecord
 
     /// <summary>Returns null when <paramref name="activityEvent"/> is not a Sigma detection.</summary>
     public static DetectionRecord? From(ActivityEvent activityEvent) =>
-        SigmaScanner.IsDetection(activityEvent) ? new DetectionRecord(activityEvent) : null;
+        DetectionEvents.IsDetection(activityEvent) ? new DetectionRecord(activityEvent) : null;
 
     /// <summary>All detections of <paramref name="events"/>, other events skipped.</summary>
     public static List<DetectionRecord> FromEvents(IEnumerable<ActivityEvent> events)
@@ -85,7 +104,7 @@ public sealed class DetectionRecord
         var needle = text.Trim();
         bool Has(string value) => value.Contains(needle, StringComparison.OrdinalIgnoreCase);
         return Has(RuleTitle) || Has(RuleId) || Has(Summary) || Has(MachineName) || Has(LogName) || Has(EventId)
-            || Has(LevelText) || Tags.Any(Has);
+            || Has(LevelText) || Tags.Any(Has) || EvidenceChain.Any(c => Has(c.Value));
     }
 
     /// <summary>A field value as display text, whatever its stored type (string, number, JSON element after a round trip).</summary>

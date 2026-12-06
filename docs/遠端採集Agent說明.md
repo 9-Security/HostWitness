@@ -47,7 +47,7 @@ HostWitness.Agent.exe --sigma-check=規則資料夾
   - **避免失敗**：系統正在使用的檔（`winevt\Logs`、live `SRUDB.dat`／`qmgr.db`／`OBJECTS.DATA`）請先以 VSS、KAPE 或 `wevtutil epl` 複製；SRUM 與 BITS 分開兩次執行；大量 evtx 可加 `--offline-timeout=0` 並調高 `Index.MaxEvents`，或收回分析機再解析。
 - **--repo=...**：採集完成後將已驗證的 bundle 發布到中央 case repository；可為檔案系統路徑（本機 / UNC / 掛載）或 `http(s)://` intake 伺服器 URL。
 - **--repo-token=...**：HTTP intake 需認證時的 bearer token（shared secret）。
-- **--sigma**：採集結束後以內建 SigmaHQ 規則（2,088 條）比對事件記錄，命中以 `Category=Detection` 事件寫入 Snapshot，掃描摘要記於 manifest 的 `sigmaScan`。**--sigma=資料夾,...** 另外載入自訂規則（遞迴讀 `*.yml`/`*.yaml`；與內建同 `id` 者取代內建）。規則在採集**前**載入，資料夾有問題會先列出。
+- **--sigma**：採集結束後以內建 SigmaHQ 規則（2,088 條）比對事件記錄，命中以 `Category=Detection` 事件寫入 Snapshot，掃描摘要記於 manifest 的 `sigmaScan`。**--sigma=資料夾,...** 另外載入自訂規則（遞迴讀 `*.yml`/`*.yaml`；與內建同 `id` 者取代內建）。規則在採集**前**載入，資料夾有問題會先列出。同時執行內建關聯獵捕（下載後執行，見 LIMITATIONS §27a），命中同樣寫入 Snapshot，摘要記於 manifest 的 `correlationHunts`。
 - **--sigma-check=資料夾**：只驗證規則資料夾、不採集；每個無法載入的檔案輸出一行 `SKIP<TAB>路徑<TAB>原因`。限制與不支援的語法見 [LIMITATIONS §27](LIMITATIONS.md)。
 
 **Provider 名稱（`--providers=` 用）**：`Process`（LiveProcess）、`Service`（LiveService）、`ProcessCrossCheck`（程序隱藏交叉比對）、`Net`（NetConnection）、`EventLog`、`RecentLnk`、`JumpList`、`BrowserHistory`、`ScheduledTask`、`PowerShellHistory`、`StartupFolder`、`Registry`（Live，需政策啟用）、`OfflineHive`、`ETW`。SRUM / BITS / WMI **不**走 `--providers=`，而是以上述 `--srum/--bits/--wmi` 檔案參數啟用。

@@ -1,5 +1,6 @@
 using System.Globalization;
 using WinDFIR.Core.Entities;
+using WinDFIR.Core.Detection;
 using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace WinDFIR.Core.Detection.Sigma;
@@ -162,7 +163,7 @@ public sealed class SigmaScanner
         foreach (var activityEvent in events)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (IsDetection(activityEvent))
+            if (DetectionEvents.IsDetection(activityEvent)) // Sigma matches and correlation hunts alike
                 continue;
 
             var view = new SigmaEventView(activityEvent, counters);

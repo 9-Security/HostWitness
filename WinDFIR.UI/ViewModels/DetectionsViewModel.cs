@@ -19,7 +19,7 @@ namespace WinDFIR.UI.ViewModels;
 public class DetectionsViewModel : BaseViewModel
 {
     public const string NoDetectionsReason =
-        "No Sigma detections yet. Run Advanced ▸ Sigma Detection Scan to scan the event logs of the live session or the open snapshot.";
+        "No detections yet. Run Advanced ▸ Detection Scan to match the event logs against Sigma rules and run the correlation hunts (download-then-execute) on the live session or the open snapshot.";
     public const string NoMatchReason = "No detections match the current filters.";
 
     private IActivityIndex _index;
@@ -230,13 +230,17 @@ public class DetectionsViewModel : BaseViewModel
         return $"{Plural(records.Count, "detection")} · {Plural(rules, "rule")} · {Plural(hosts, "host")} · {string.Join(", ", levels)}";
     }
 
+    private const int MaxDetailValueLength = 2048;
+
     internal static string FormatDetails(DetectionRecord detection, ActivityEvent? source)
     {
         var text = new StringBuilder();
         void Line(string label, string value)
         {
+            // Values come from the evidence (rule files, event payloads, browser databases): no control or
+            // bidi characters, so a value cannot forge extra lines such as a fake "Executed path:".
             if (!string.IsNullOrWhiteSpace(value))
-                text.AppendLine($"{label,-15} {value}");
+                text.AppendLine($"{label,-15} {WinDFIR.Core.TextSanitizer.ForDisplay(value, MaxDetailValueLength)}");
         }
 
         text.AppendLine("Rule");
@@ -256,13 +260,24 @@ public class DetectionsViewModel : BaseViewModel
         Line("  Origin:", detection.RuleOrigin);
 
         text.AppendLine();
-        text.AppendLine("Matched record");
-        Line("  Time (UTC):", detection.Timestamp.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss.fff"));
-        Line("  Host:", detection.MachineName);
-        Line("  Log:", detection.LogName);
-        Line("  Event ID:", detection.EventId);
-        Line("  Record ID:", detection.RecordId);
-        Line("  Provider:", detection.Source);
+        if (detection.IsCorrelation)
+        {
+            // A hunt links events from different artifacts: show the chain (downloaded → saved to → executed).
+            text.AppendLine("Evidence chain");
+            foreach (var (label, value) in detection.EvidenceChain)
+                Line($"  {label}:", value);
+            Line("  Host:", detection.MachineName);
+        }
+        else
+        {
+            text.AppendLine("Matched record");
+            Line("  Time (UTC):", detection.Timestamp.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss.fff"));
+            Line("  Host:", detection.MachineName);
+            Line("  Log:", detection.LogName);
+            Line("  Event ID:", detection.EventId);
+            Line("  Record ID:", detection.RecordId);
+            Line("  Provider:", detection.Source);
+        }
 
         text.AppendLine();
         if (source is null)

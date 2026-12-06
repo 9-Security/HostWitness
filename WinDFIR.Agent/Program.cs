@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using WinDFIR.Core;
 using WinDFIR.Core.Analysis;
+using WinDFIR.Core.Detection.Hunts;
 using WinDFIR.Core.Detection.Sigma;
 using WinDFIR.Core.Entities;
 using WinDFIR.Core.Index;
@@ -202,6 +203,28 @@ internal static class Program
             }
         }
 
+        // Correlation hunts (download-then-execute, ...) run with the Sigma scan: they need no rules.
+        Dictionary<string, object?>? huntManifest = null;
+        if (sigmaRules is not null)
+        {
+            try
+            {
+                // Hostile evidence must not stall the collection: the hunts get a time budget, then export goes on.
+                using var huntBudget = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                var hunts = HuntRunner.RunIndex(index, huntBudget.Token);
+                foreach (var detection in hunts.Detections)
+                    index.AddEvent(ActivityEventNormalizer.Normalize(detection));
+                huntManifest = HuntRunner.BuildManifestEntry(hunts);
+                Console.WriteLine(HuntRunner.FormatSummary(hunts));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex is OperationCanceledException
+                    ? "Correlation hunts stopped after 10 minutes; exporting without their results."
+                    : $"Correlation hunts skipped: {S(ex.Message)}");
+            }
+        }
+
         long sourceEventCount = index.EventCount;
         Console.WriteLine($"Exporting snapshot to {outputDir} (events: {index.EventCount})...");
         string bundlePath;
@@ -217,6 +240,7 @@ internal static class Program
                     UseVssSnapshots = exporter.UseVssSnapshots,
                     CollectSeconds = collectSeconds,
                     SigmaManifest = sigmaManifest,
+                    HuntManifest = huntManifest,
                     OfflineSources = offlineSources,
                     IndexEvictedEvents = evictedEvents,
                     ProvidersAbandoned = abandoned.ToList(),

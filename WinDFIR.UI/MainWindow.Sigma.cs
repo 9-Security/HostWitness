@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using Microsoft.Win32;
+using WinDFIR.Core.Detection.Hunts;
 using WinDFIR.Core.Detection.Sigma;
 using WinDFIR.Core.Entities;
 using WinDFIR.Core.Index;
@@ -12,11 +13,19 @@ using WinDFIR.Core.Normalization;
 
 namespace WinDFIR.UI;
 
-/// <summary>Sigma detection scan (Advanced menu). Engine and summaries live in Core; this is only UI glue.</summary>
+/// <summary>
+/// Detection scan (Advanced menu): Sigma rules plus the built-in correlation hunts. Engines and summaries live in
+/// Core; this is only UI glue.
+/// </summary>
 public partial class MainWindow
 {
     /// <summary>Manifest entry of the last scan of the live index, written into the next export.</summary>
     private Dictionary<string, object?>? _lastSigmaManifest;
+
+    /// <summary>Manifest entry of the last correlation hunt run on the live index.</summary>
+    private Dictionary<string, object?>? _lastHuntManifest;
+
+    private const string ScanTitle = "Detection Scan";
 
     private async void SigmaScanMenuItem_Click(object sender, RoutedEventArgs e)
     {
@@ -25,9 +34,10 @@ public partial class MainWindow
 
         var choice = MessageBox.Show(
             "Scan event-log events in the " + (_snapshotIndex is null ? "live session" : "open snapshot") +
-            " with the built-in SigmaHQ rules.\n\nAlso load rules from a folder of your own?\n\n" +
+            " with the built-in SigmaHQ rules, and run the correlation hunts (download-then-execute)." +
+            "\n\nAlso load Sigma rules from a folder of your own?\n\n" +
             "Yes = choose a rules folder   No = built-in rules only",
-            "Sigma Detection Scan", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            ScanTitle, MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
         if (choice == MessageBoxResult.Cancel)
             return;
 
@@ -45,32 +55,37 @@ public partial class MainWindow
         try
         {
             var target = _snapshotIndex ?? _index;
-            var (ruleSet, result) = await Task.Run(() =>
+            var (ruleSet, result, hunts) = await Task.Run(() =>
             {
                 var rules = SigmaRuleSet.Load(includeBuiltIn: true, folders);
-                return (rules, SigmaDetectionService.ScanIndex(target, new SigmaScanner(rules)));
+                var scan = SigmaDetectionService.ScanIndex(target, new SigmaScanner(rules));
+                return (rules, scan, HuntRunner.RunIndex(target));
             });
 
-            AddSigmaDetections(result.Detections);
+            var found = result.Detections.Concat(hunts.Detections).ToList();
+            AddSigmaDetections(found);
             if (_snapshotIndex is null)
+            {
                 _lastSigmaManifest = SigmaDetectionService.BuildManifestEntry(ruleSet, result);
+                _lastHuntManifest = HuntRunner.BuildManifestEntry(hunts);
+            }
 
             Mouse.OverrideCursor = null;
             MessageBox.Show(
-                SigmaDetectionService.FormatSummary(ruleSet, result) +
-                (result.Detections.Count > 0
+                SigmaDetectionService.FormatSummary(ruleSet, result) + "\n\n" + HuntRunner.FormatSummary(hunts) +
+                (found.Count > 0
                     ? "\n\nThe Detections tab groups them by rule, level and ATT&CK tag. They are also in the Timeline under Category = Detection."
                     : ""),
-                "Sigma Detection Scan", MessageBoxButton.OK,
-                result.Detections.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
-            if (result.Detections.Count > 0 && DynamicTabControl != null)
+                ScanTitle, MessageBoxButton.OK,
+                found.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+            if (found.Count > 0 && DynamicTabControl != null)
                 DynamicTabControl.SelectedItem = DetectionsTab;
         }
         catch (Exception ex)
         {
             Mouse.OverrideCursor = null;
-            LogToAppLog("Sigma scan failed", ex);
-            MessageBox.Show($"Sigma scan failed: {ex.Message}", "Sigma Detection Scan", MessageBoxButton.OK, MessageBoxImage.Error);
+            LogToAppLog("Detection scan failed", ex);
+            MessageBox.Show($"Detection scan failed: {ex.Message}", ScanTitle, MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {

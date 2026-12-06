@@ -68,7 +68,7 @@
             <MenuItem Header="_Advanced">
                 <MenuItem Header="_Drill Down" Click="DrillDownButton_Click" Name="DrillDownMenuItem" ToolTip="From Live Process: show related events in Timeline — Ctrl+Shift+D"/>
                 <MenuItem Name="RegistrySearchMenuItem" Header="Registry _Search..." Click="RegistrySearchMenuItem_Click" ToolTip="Re-run default registry queries or run a custom query (Value/Data pattern, Recursive). Results go to Timeline."/>
-                <MenuItem Header="Si_gma Detection Scan..." Click="SigmaScanMenuItem_Click" ToolTip="Match event-log events (live session or open snapshot) against the built-in SigmaHQ rules and optionally your own rules folder. Matches are added to the Timeline as Category=Detection. Leads, not verdicts."/>
+                <MenuItem Header="_Detection Scan (Sigma + hunts)..." Click="SigmaScanMenuItem_Click" ToolTip="Match event-log events (live session or open snapshot) against the built-in SigmaHQ rules and optionally your own rules folder, and run the built-in correlation hunts (download-then-execute). Hits go to the Detections tab and the Timeline as Category=Detection. Leads, not verdicts."/>
                 <MenuItem Header="Cross-Source _Anomalies..." Click="CrossSourceAnomaliesMenuItem_Click" ToolTip="Compare the live API view (WMI services) against the raw/offline SYSTEM-hive view; flags items hidden from the live API (rootkit/tampering tripwire). Advisory — review."/>
                 <Separator/>
                 <MenuItem Header="_Settings..." Click="SettingsMenuItem_Click"/>

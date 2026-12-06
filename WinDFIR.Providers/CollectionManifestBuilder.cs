@@ -26,6 +26,9 @@ public sealed record CollectionManifestInputs
     /// <summary>Sigma scan summary for the manifest, if a scan ran.</summary>
     public object? SigmaManifest { get; init; }
 
+    /// <summary>Correlation hunt summary for the manifest, if the hunts ran.</summary>
+    public object? HuntManifest { get; init; }
+
     public IReadOnlyList<OfflineSourceStatus> OfflineSources { get; init; } = Array.Empty<OfflineSourceStatus>();
 
     /// <summary>Events the full index evicted; null when the index does not track it.</summary>
@@ -91,6 +94,8 @@ public static class CollectionManifestBuilder
 
         if (inputs.SigmaManifest is not null)
             extras[Core.Detection.Sigma.SigmaDetectionService.ManifestKey] = inputs.SigmaManifest;
+        if (inputs.HuntManifest is not null)
+            extras[Core.Detection.Hunts.HuntRunner.ManifestKey] = inputs.HuntManifest;
         if (inputs.OfflineSources.Count > 0)
             extras[CollectionTrustAssessor.OfflineSourcesKey] = OfflineSourceManifest.Build(inputs.OfflineSources);
         if (inputs.IndexEvictedEvents is { } evicted)

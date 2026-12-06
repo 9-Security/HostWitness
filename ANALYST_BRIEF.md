@@ -51,7 +51,7 @@ HostWitness is best placed on the **front line of Windows incident response**—
 
 ## Delivered since the previous brief
 
-These items were enhancement goals in the earlier version of this brief and have shipped (v1.1.0–v1.4.0):
+These items were enhancement goals in the earlier version of this brief and have shipped (v1.1.0–v1.5.0):
 
 - **Collection trust dashboard** (red/amber/green manifest caveats) and a live-session truncation warning.
 - **Attack-chain artifact gaps closed:** WMI subscriptions (`OBJECTS.DATA`), BITS (`qmgr.db`), SRUM (`SRUDB.dat`), Scheduled Task XML, `TaskCache`, Startup folders, PowerShell history, BAM/DAM, offline `.evtx`, and a fixed Jump List DestList parser.
@@ -67,6 +67,12 @@ New in v1.4.0:
 - **Export format governance and security fixes:** SQLite exports open read-only and reject newer schema versions; `snapshotFormat` is enforced on import; hardened snapshot and SQLite evidence reads.
 - **Complete, self-reporting collection:** the agent parses offline evidence to the end, reads the newest live event log records, records per-file and per-channel coverage, and exits with code `5` whenever the exported snapshot is missing evidence (including a non-elevated run that cannot read Security).
 
+New in v1.5.0:
+
+- **Detections view:** Sigma and hunt hits triaged by rule, level, ATT&CK tactic/technique or host, with the source event one click away.
+- **Timeline View redesign:** activity-over-time chart with detection and anomaly markers, range selection, class legend, gap column.
+- **Correlation hunt — download-then-execute:** browser downloads (Chromium, Firefox) linked to later execution (Prefetch, BAM, process starts), including programs run from a downloaded archive; evidence chain in the Detections view.
+
 ---
 
 ## Enhancement goals for upcoming releases
@@ -75,7 +81,7 @@ The items below are **planned strengthening targets** for future versions—not 
 
 ### P1 — High priority
 
-- **Analyst-first pivots / detection:** Sigma matching and a dedicated Detections view (triage by rule/level/ATT&CK tactic and technique/host, jump to the source event) now ship; next are built-in workflows such as **new dropped executables**, **first execution after persistence**, and **download-then-execute**.
+- **Analyst-first pivots / detection:** Sigma matching, a dedicated Detections view (triage by rule/level/ATT&CK tactic and technique/host, jump to the source event) and the first built-in correlation hunt, **download-then-execute** (browser download → execution, including programs run from a downloaded archive), now ship; next are **first execution after persistence** and **new dropped executables**.
 - **Trusted distribution:** code signing from a recognized CA (open-source signing is planned) so released binaries no longer trigger the "unknown publisher" warning.
 
 ### P2 — Medium priority
@@ -103,7 +109,7 @@ Paths are relative to the repository root.
 |------|-----------|
 | Limits & artifact bounds | `docs/LIMITATIONS.md` |
 | Forensic assumptions | `docs/FORENSIC_ASSUMPTIONS.md` |
-| Release history | `docs/RELEASE_NOTES_1.1.0.md` – `docs/RELEASE_NOTES_1.4.0.md` |
+| Release history | `docs/RELEASE_NOTES_1.1.0.md` – `docs/RELEASE_NOTES_1.5.0.md` |
 | UI / modes | `WinDFIR.UI/MainWindow.xaml.cs` and its `MainWindow.*.cs` partials |
 | Event log | `WinDFIR.Providers/EventLogProvider.cs` |
 | Offline hive | `WinDFIR.Providers/OfflineHiveRegistryProvider.cs` |

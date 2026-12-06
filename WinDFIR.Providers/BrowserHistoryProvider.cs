@@ -338,6 +338,27 @@ public class BrowserHistoryProvider : IProvider
         }
     }
 
+    /// <summary>
+    /// Download records are read after the visits from the same copy of the database. A failure here (an
+    /// unexpected schema) is recorded as a collection warning and does not lose the visits already produced.
+    /// </summary>
+    private void EmitDownloads(string historyPath, Func<List<ActivityEvent>> read)
+    {
+        List<ActivityEvent> downloads;
+        try
+        {
+            downloads = read();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Any failure on a hostile or unusual database is recorded, never silently swallowed.
+            CollectionWarnings.Add($"BrowserHistory: downloads in {historyPath} not read — {ex.GetType().Name}: {ex.Message}");
+            return;
+        }
+        foreach (var download in downloads)
+            EventProduced?.Invoke(this, download);
+    }
+
     private static (string Browser, string UserProfile, string BrowserProfile) GetChromiumContext(string historyPath)
     {
         var browser = "Chromium";
@@ -518,6 +539,10 @@ public class BrowserHistoryProvider : IProvider
 
                     EventProduced?.Invoke(this, activityEvent);
                 }
+
+                var (firefoxUser, firefoxProfile) = GetFirefoxContext(historyPath);
+                EmitDownloads(historyPath, () => BrowserDownloadReader.ReadFirefox(connection,
+                    new BrowserDownloadReader.Context("Firefox", firefoxUser, firefoxProfile, historyPath), cancellationToken));
             }
             finally
             {
@@ -665,6 +690,10 @@ public class BrowserHistoryProvider : IProvider
 
                     EventProduced?.Invoke(this, activityEvent);
                 }
+
+                var (downloadBrowser, downloadUser, downloadProfile) = GetChromiumContext(historyPath);
+                EmitDownloads(historyPath, () => BrowserDownloadReader.ReadChromium(connection,
+                    new BrowserDownloadReader.Context(downloadBrowser, downloadUser, downloadProfile, historyPath), cancellationToken));
             }
             finally
             {

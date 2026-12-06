@@ -296,6 +296,7 @@ public partial class MainWindow
                 UseVssSnapshots = _snapshotExporter is SnapshotExporter exporter && exporter.UseVssSnapshots,
                 Preflight = preflightReport,
                 SigmaManifest = _lastSigmaManifest,
+                HuntManifest = _lastHuntManifest,
                 OfflineSources = _offlineLoads,
                 IndexEvictedEvents = _index is InMemoryActivityIndex liveIndex ? liveIndex.EvictedEvents : null,
                 CollectionWarnings = _sessionWarnings.Snapshot(),

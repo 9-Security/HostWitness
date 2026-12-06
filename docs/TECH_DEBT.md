@@ -1,6 +1,6 @@
 # 技術債與架構備忘 (Technical Debt)
 
-本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 **v1.4.0** 程式現況。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
+本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 **v1.5.0** 程式現況。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
 
 **處理狀態摘要**
 
