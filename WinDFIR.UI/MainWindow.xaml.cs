@@ -42,6 +42,9 @@ public partial class MainWindow : Window
 
     private readonly List<IProvider> _providers;
 
+    /// <summary>Owns the live providers: forwards their events, starts them, and stops them with a time limit on exit.</summary>
+    private readonly ProviderSession _providerSession;
+
     private readonly ISnapshotExporter _snapshotExporter;
 
     private bool _isCollecting = false;
@@ -134,10 +137,7 @@ public partial class MainWindow : Window
         offlineHiveProvider.SetSnapshotService(new VssSnapshotService());
         _providers.Add(offlineHiveProvider);
 
-        foreach (var provider in _providers)
-        {
-            provider.EventProduced += OnEventProduced;
-        }
+        _providerSession = new ProviderSession(_providers, AcceptEvent);
         
         // Initialize views
         var timelineView = new TimelineView(_index);

@@ -174,26 +174,17 @@ public partial class MainWindow
         _isSavingSessionOnClose = true;
         try
         {
-            var stopExceptions = await ProviderLifecycleHelper.StopProvidersAsync(_providers);
-            LogProviderLifecycleExceptions("Provider stop on exit failed", stopExceptions);
+            // Bounded: a provider stuck in I/O must not keep the window from closing. Once stopped, the session
+            // forwards nothing more, so post-stop callbacks (including an abandoned provider's) cannot touch the
+            // index while the session is saved. Abandoned providers are not disposed (that could block too).
+            var stopResult = await _providerSession.StopAsync(TimeSpan.FromSeconds(ExitStopTimeoutSeconds));
+            LogProviderLifecycleExceptions("Provider stop on exit failed", stopResult.Failures);
+            foreach (var provider in stopResult.TimedOut)
+                LogToAppLog("Provider stop on exit", new TimeoutException(
+                    $"Provider '{provider.Name}' did not stop within {ExitStopTimeoutSeconds} s and was abandoned."));
+            LogProviderLifecycleExceptions("Provider dispose on exit failed", _providerSession.DisposeProviders());
 
-            // Detach event handlers and dispose providers so post-stop callbacks cannot touch the index
-            // during teardown and any native resources (ETW sessions, file handles) are released. Per-
-            // provider failures must not abort the session save that follows.
-            foreach (var provider in _providers)
-            {
-                try
-                {
-                    provider.EventProduced -= OnEventProduced;
-                    (provider as IDisposable)?.Dispose();
-                }
-                catch (Exception disposeEx)
-                {
-                    System.Diagnostics.Debug.WriteLine($"Provider dispose on exit failed: {disposeEx.Message}");
-                }
-            }
-
-            if (stopExceptions.Count > 0)
+            if (stopResult.Failures.Count > 0 || stopResult.TimedOut.Count > 0)
             {
                 MessageBox.Show(
                     "One or more providers failed to stop cleanly during exit. See the application log for details.",
@@ -221,6 +212,9 @@ public partial class MainWindow
             Close();
         }
     }
+    /// <summary>Longest wait per provider when closing; a provider still running after it is abandoned.</summary>
+    private const int ExitStopTimeoutSeconds = 15;
+
     internal enum SessionCloseAction
     {
         /// <summary>Save the live timeline as the session offered for restore at next start.</summary>

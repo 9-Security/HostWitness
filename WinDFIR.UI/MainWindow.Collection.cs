@@ -32,10 +32,13 @@ namespace WinDFIR.UI;
 /// <summary>Live collection: provider startup, the event pipeline into the index and the UI queue, index trimming and the status bar.</summary>
 public partial class MainWindow
 {
-    private void OnEventProduced(object? sender, ActivityEvent activityEvent)
-    {
-        var normalizedEvent = ActivityEventNormalizer.Normalize(activityEvent);
+    /// <summary>Event handler for providers outside the live session (File ▸ Load runs).</summary>
+    private void OnEventProduced(object? sender, ActivityEvent activityEvent) =>
+        AcceptEvent(ActivityEventNormalizer.Normalize(activityEvent));
 
+    /// <summary>Adds a normalized event to the index and queues it for the UI (called on provider threads).</summary>
+    private void AcceptEvent(ActivityEvent normalizedEvent)
+    {
         // Add to index
         _index.AddEvent(normalizedEvent);
 
@@ -198,7 +201,7 @@ public partial class MainWindow
         {
             _isCollecting = true;
             _ = CollectionWarnings.SnapshotAndClear(); // clear previous run warnings
-            await ProviderLifecycleHelper.StartProvidersAsync(_providers);
+            await _providerSession.StartAsync();
 
             // Refresh static views after providers start
             Dispatcher.Invoke(() =>

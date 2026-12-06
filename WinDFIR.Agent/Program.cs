@@ -98,20 +98,14 @@ internal static class Program
         _ = CollectionWarnings.SnapshotAndClear();
 
         using var cts = new CancellationTokenSource();
-        // One gate per provider: closed after the stop step, so a provider abandoned with its thread still running
-        // cannot add events while the index is analysed and exported.
-        var gates = new List<ProviderEventGate>();
-        foreach (var p in providers)
-        {
-            var gate = new ProviderEventGate();
-            gates.Add(gate);
-            p.EventProduced += (_, evt) => gate.TryForward(ActivityEventNormalizer.Normalize(evt), index.AddEvent);
-        }
+        // The session stops forwarding events once providers are stopped, so a provider abandoned with its thread
+        // still running cannot add events while the index is analysed and exported.
+        using var session = new ProviderSession(providers, index.AddEvent);
 
         Console.WriteLine("Starting providers...");
         try
         {
-            await ProviderLifecycleHelper.StartProvidersAsync(providers, cts.Token);
+            await session.StartAsync(cts.Token);
         }
         catch (ProviderStartException ex)
         {
@@ -135,9 +129,7 @@ internal static class Program
 
         Console.WriteLine("Stopping providers...");
         cts.Cancel();
-        var stopResult = await ProviderLifecycleHelper.StopProvidersAsync(providers, TimeSpan.FromSeconds(StopTimeoutSeconds));
-        foreach (var gate in gates)
-            gate.Close();
+        var stopResult = await session.StopAsync(TimeSpan.FromSeconds(StopTimeoutSeconds));
         if (stopResult.Failures.Count > 0)
         {
             foreach (var ex in stopResult.Failures)
@@ -239,40 +231,17 @@ internal static class Program
         // succeeded above, so a publish failure is reported distinctly (exit 3) — the local bundle is intact.
         if (!string.IsNullOrEmpty(repoPath))
         {
-            HttpClient? httpClient = null;
-            try
+            var publish = await CaseRepositoryPublisher.PublishAsync(
+                repoPath, repoToken, bundlePath,
+                onPublishing: destination => Console.WriteLine($"Publishing bundle to {destination}..."));
+            if (!publish.Succeeded)
             {
-                // A URL routes to the HTTP evidence intake; any other value is a filesystem path (local dir,
-                // UNC share, or mounted bucket). The factory owns the rule; httpClient is non-null only for HTTP.
-                var sink = ArtifactSinkFactory.Create(repoPath, repoToken, out httpClient);
-
-                Console.WriteLine($"Publishing bundle to {sink.Describe()}...");
-                var result = await sink.PublishBundleAsync(bundlePath);
-                switch (result.Status)
-                {
-                    case BundlePublishStatus.Published:
-                        Console.WriteLine($"Published to {result.DestinationPath} " +
-                            $"({result.FilesCopied} copied, {result.FilesSkipped} already present, {result.BytesCopied} bytes).");
-                        break;
-                    case BundlePublishStatus.AlreadyPresent:
-                        Console.WriteLine($"Already present in repository (collectionId {result.CollectionId}); nothing to do.");
-                        break;
-                    default:
-                        Console.Error.WriteLine("Publish failed:");
-                        foreach (var issue in result.Issues)
-                            Console.Error.WriteLine($"  - {S(issue)}");
-                        return 3;
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"Publish failed: {S(ex.Message)}");
+                Console.Error.WriteLine(publish.Summary);
+                foreach (var issue in publish.Issues)
+                    Console.Error.WriteLine($"  - {issue}");
                 return 3;
             }
-            finally
-            {
-                httpClient?.Dispose();
-            }
+            Console.WriteLine(publish.Summary);
         }
 
         // Warnings raised during export (raw artifact copies, VSS) come after the manifest was written.

@@ -51,32 +51,30 @@ public partial class MainWindow
             var folderPath = Path.GetDirectoryName(dialog.FileName);
             if (string.IsNullOrEmpty(folderPath))
                 return;
-            // Resolve the bundle once so the integrity check, the import and the trust assessment all
-            // inspect the same directory (a parent folder's manifest must not vouch for a child bundle).
-            folderPath = SnapshotBundleLocator.Resolve(folderPath) ?? folderPath;
-
+            // The service resolves the bundle once, so verification, import and trust all use the same folder.
             Mouse.OverrideCursor = Cursors.Wait;
-
-            var integrityResult = await SnapshotIntegrityVerifier.VerifyFolderAsync(folderPath);
+            var verified = await SnapshotOpenService.VerifyAsync(folderPath);
             Mouse.OverrideCursor = null;
 
-            if (!ConfirmOpenSnapshotAfterIntegrityCheck(integrityResult))
+            var prompt = SnapshotOpenService.BuildIntegrityPrompt(verified.Integrity);
+            if (prompt is not null &&
+                MessageBox.Show(prompt.Message, prompt.Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                 return;
+
             Mouse.OverrideCursor = Cursors.Wait;
-            var index = await SnapshotImporter.LoadFromFolderAsync(folderPath);
+            var loaded = await SnapshotOpenService.LoadAsync(verified);
             Mouse.OverrideCursor = null;
-            if (index is SnapshotActivityIndex snapshot && snapshot.EventCount == 0)
+            if (loaded.IsEmpty)
             {
                 MessageBox.Show("No events found in this snapshot.\n\nCheck that manifest.json and timeline.json are present and that the export completed without errors.", "Open Snapshot", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            // Assess before committing any UI state, so a failure cannot leave a loaded timeline without
-            // its trust report.
-            var trustReport = CollectionTrustAssessor.AssessFolder(folderPath, integrityResult.Status);
+            var index = loaded.Index!;
+            var trustReport = loaded.TrustReport!;
 
             _snapshotIndex = index;
 
-            _snapshotPath = folderPath;
+            _snapshotPath = loaded.FolderPath;
 
             TimelineViewControl?.SetSnapshotIndex(index);
 
@@ -109,28 +107,6 @@ public partial class MainWindow
             _isLongOpRunning = false;
         }
 
-    }
-
-    private static bool ConfirmOpenSnapshotAfterIntegrityCheck(SnapshotIntegrityVerificationResult integrityResult)
-    {
-        if (integrityResult.Status == SnapshotIntegrityStatus.Verified)
-            return true;
-
-        var title = integrityResult.Status == SnapshotIntegrityStatus.Unverified
-            ? "Snapshot Not Verified"
-            : "Snapshot Integrity Failed";
-        var intro = integrityResult.Status == SnapshotIntegrityStatus.Unverified
-            ? "Snapshot integrity could not be verified."
-            : "Snapshot integrity verification failed.";
-        var issueLines = integrityResult.Issues.Count > 0
-            ? string.Join("\n", integrityResult.Issues.Take(5))
-            : "No details were reported.";
-        var truncatedSuffix = integrityResult.Issues.Count > 5
-            ? $"\n...and {integrityResult.Issues.Count - 5} more issue(s)."
-            : string.Empty;
-
-        var message = $"{intro}\n\n{issueLines}{truncatedSuffix}\n\nOpen snapshot anyway?";
-        return MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
     }
 
     private async void ExportToSqliteMenuItem_Click(object sender, RoutedEventArgs e)
@@ -358,44 +334,22 @@ public partial class MainWindow
             return;
 
         _isLongOpRunning = true;
-        HttpClient? httpClient = null;
         try
         {
-            // A URL routes to the HTTP evidence intake; any other value is a filesystem path. The factory owns
-            // the rule (shared with the Agent CLI); httpClient is non-null only for an HTTP target.
-            var sink = ArtifactSinkFactory.Create(dialog.RepositoryTarget, dialog.Token, out httpClient);
-
             Mouse.OverrideCursor = Cursors.Wait;
-            var result = await Task.Run(() => sink.PublishBundleAsync(dialog.BundleFolder)).ConfigureAwait(true);
+            var publish = await Task.Run(() =>
+                CaseRepositoryPublisher.PublishAsync(dialog.RepositoryTarget, dialog.Token, dialog.BundleFolder)).ConfigureAwait(true);
             Mouse.OverrideCursor = null;
 
-            switch (result.Status)
-            {
-                case BundlePublishStatus.Published:
-                    MessageBox.Show(
-                        $"Published to:\n{result.DestinationPath}\n\n{result.FilesCopied} file(s) copied, {result.FilesSkipped} already present.",
-                        "Publish Snapshot", MessageBoxButton.OK, MessageBoxImage.Information);
-                    break;
-                case BundlePublishStatus.AlreadyPresent:
-                    MessageBox.Show(
-                        $"This collection is already present in the repository; nothing to do.\n\ncollectionId: {result.CollectionId}",
-                        "Publish Snapshot", MessageBoxButton.OK, MessageBoxImage.Information);
-                    break;
-                default:
-                    MessageBox.Show(
-                        "Publish failed:\n\n" + string.Join("\n", result.Issues),
-                        "Publish Snapshot", MessageBoxButton.OK, MessageBoxImage.Error);
-                    break;
-            }
-        }
-        catch (Exception ex)
-        {
-            Mouse.OverrideCursor = null;
-            MessageBox.Show("Publish failed:\n\n" + ex.Message, "Publish Snapshot", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (publish.Succeeded)
+                MessageBox.Show(publish.Summary, "Publish Snapshot", MessageBoxButton.OK, MessageBoxImage.Information);
+            else
+                MessageBox.Show(publish.Summary + "\n\n" + string.Join("\n", publish.Issues),
+                    "Publish Snapshot", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
-            httpClient?.Dispose();
+            Mouse.OverrideCursor = null;
             _isLongOpRunning = false;
         }
     }

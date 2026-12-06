@@ -11,7 +11,7 @@
 | §3 Index 持久化 | ✅ Session 還原（含 schema 版本檢查）與 SQLite 匯出／分頁載入已實作；**完整 canonical store 未實作**，仍依決策框架 |
 | §4 Docking | ⏸ 以 Detach／Restore 滿足需求，未開工 |
 | §5 P/Invoke | ✅ `SafeRegistryHandle`、無 `DangerousGetHandle`，註解與文件連結已補 |
-| §6 `MainWindow.xaml.cs` 過大 | 🔶 **進行中**：已拆成依功能的 partial 檔（主檔 458 行，最大 627 行）；尚未抽成可測試的服務 |
+| §6 `MainWindow.xaml.cs` 過大 | ✅ **主要部分已完成**：依功能拆成 partial 檔；provider 生命週期、manifest、匯出 preflight、snapshot 開啟、publish 已抽成有測試的共用服務（剩餘顯示邏輯見 §6） |
 | §7 匯出格式版本治理 | ✅ SQLite 唯讀開啟並拒絕較新版本；snapshot `snapshotFormat` 已強制檢查（2026-12-05） |
 | §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
@@ -27,6 +27,8 @@
 排序原則：**風險**、**對 stable 邊界定義之影響**、**投資報酬**。先前的 Registry Live 產品決策、ShellExecute hardening 與匯出格式版本治理（§7）已完成，見 §1、§7 與文末「已完成項目」。
 
 ### 優先 1 — 拆分 `MainWindow.xaml.cs`（§6）
+
+- **狀態（2026-12-06）**：✅ 主要部分已完成（見 §6）；下一個優先項目改為優先 2。
 
 - **理由**：所有新功能（snapshot、publish、trust、cross-source、session）都持續堆進 code-behind，變更風險與測試難度隨之上升；`WinDFIR.Tests` 只能測 pure helper，無法測 MainWindow 的流程。
 - **建議處理方式**：**漸進抽出**，不全面重寫。依功能邊界逐一抽成 Core 服務或 ViewModel（例如 provider 生命週期／事件匯流、snapshot 開啟與匯出、publish、session），每抽一塊補上對應測試。**新功能一律不要再加進 MainWindow**。
@@ -153,12 +155,14 @@
 **第二階段進度（2026-12-06）**：
 - ✅ `CollectionManifestBuilder`（Providers）：Agent 與 UI 共用的 manifest 欄位建構，取代兩邊各自的程式。順帶修正已出現的差異：Agent manifest 補上 `knownLimitations`、`etwTotalDrops`（啟用 ETW 時）與 `collectionSummary.etwDroppedEventTotal`；UI 匯出補上 `collectionWarnings`（`SessionWarningLog` 保留整個 session 的警告，狀態列仍只顯示最新）。
 - ✅ `SnapshotPreflightGate`（Core）：匯出前檢查的判斷與訊息文字，UI 只負責顯示 MessageBox。
+- ✅ `ProviderSession`（Providers）：Agent 與 UI 共用的 provider 生命週期（事件經各自的 gate 正規化後轉送、啟動與 rollback、限時停止、卸離與釋放；被放棄的 provider 不呼叫 Dispose，以免卡住）。UI 關閉時改為每個 provider 最多等 15 秒，逾時者記入 app log 並提示。
+- ✅ `SnapshotOpenService`（Core）：snapshot 開啟流程（解析 bundle 一次 → 驗證完整性 → 匯入 → 評估 trust，全部針對同一資料夾），分成 `VerifyAsync`／`LoadAsync` 兩步，讓 UI 在中間詢問；完整性警告文字為純函式（並過濾 issue 中的控制字元）。
+- ✅ `CaseRepositoryPublisher`（Core）：發布到 case repository（建立 sink、管理 `HttpClient`、例外轉為失敗結果、結果文字），Agent 與 UI 共用相同措辭；issue 文字（可能來自遠端 intake 伺服器）一律過濾並限長。
 - ✅ 關閉時是否儲存 session 改為詢問（`DecideSessionCloseAction`），不再每次啟動都提示還原。
 
-**建議**：見「中長期排程」優先 1。接下來把下列邊界抽成可測試的服務：
-- provider 啟停 + 事件正規化進 index 的管線（Agent 已有相同流程，可共用一個 Core 服務）；
-- snapshot 開啟流程（verify → import → trust report）；
-- publish 流程（`ArtifactSinkFactory` + 進度回報）。
+**第二階段已完成**：原列的四個邊界（provider 生命週期、匯出選項與 preflight、snapshot 開啟、publish）都已抽成有測試的服務。
+
+**剩餘（低優先，依需要再做）**：UI 事件佇列與刷新、SQLite 匯出／載入、session 還原、狀態列診斷、分頁 Detach 仍在 code-behind；多為 WPF 顯示邏輯，抽出的收益較低，建議在要修改該處時順手抽出純函式並補測試，不另開大型重構。
 
 **參考**：`ARCHITECTURE.md` §11.2、§13。
 
@@ -248,7 +252,7 @@
 - M4／M5：新增 `TextSanitizer`（控制字元與雙向文字字元），用於 Agent 主控台輸出、`CollectionWarnings` 與 Collection Trust 顯示的所有值。
 - M6：`CollectionWarnings` 上限 500 則、每則 500 字；Collection Trust 新增「Collection warnings」黃燈；匯出後的警告也會印出。
 - L2：`--offline-timeout` 限 0–4,000,000。L3：取不到頻道總筆數時以是否套用視窗判斷截斷。L4：UI 載入離線檔顯示逐檔結果，並寫入匯出的 `offlineSources` 與 `indexEvictedEvents`。L5：腳本訊息與狀態欄位改為 `evidenceIncomplete`／`done_evidence_incomplete`。
-- L1（已修正）：`StopProvidersAsync(providers, stopTimeout)` 每個 provider 最多等 60 秒，停止在自己的 task 上執行（同步卡住也不影響）；逾時者列入 `ProviderStopResult.TimedOut`。Agent 以 `ProviderEventGate` 轉送每個 provider 的事件，停止步驟後關閉，被放棄的執行緒之後產生的事件不會進入 index；結束代碼 `5`、manifest `providersAbandoned`、Collection Trust「Provider shutdown」。被放棄的讀取執行緒與檔案 handle 留到程序結束（provider 都在背景 thread-pool 上，不會讓程序無法結束）。UI 仍使用無上限的停止（使用者可自行關閉）。
+- L1（已修正）：`StopProvidersAsync(providers, stopTimeout)` 每個 provider 最多等 60 秒，停止在自己的 task 上執行（同步卡住也不影響）；逾時者列入 `ProviderStopResult.TimedOut`。Agent 以 `ProviderEventGate` 轉送每個 provider 的事件，停止步驟後關閉，被放棄的執行緒之後產生的事件不會進入 index；結束代碼 `5`、manifest `providersAbandoned`、Collection Trust「Provider shutdown」。被放棄的讀取執行緒與檔案 handle 留到程序結束（provider 都在背景 thread-pool 上，不會讓程序無法結束）。UI 關閉時原本使用無上限的停止，已於 2026-12-06 改為每個 provider 最多 15 秒（`ProviderSession`，見 §6）。
 - **未處理**：L6 採集前檢查與解析之間的時間差（影響無害）。
 
 ---
