@@ -55,3 +55,9 @@ See [`VERIFY_AND_SMARTSCREEN.md`](VERIFY_AND_SMARTSCREEN.md) for the full SmartS
 ```powershell
 Get-FileHash .\HostWitness.exe -Algorithm SHA256
 ```
+
+Expected SHA256 for this release's `HostWitness.exe` (win-x64, self-contained single file, built from tag `v1.5.1`, version `1.5.1+91d7a32`):
+
+```
+5993EB8124A2BB45D254C06463F93BF5DEA31D5998FAA225B4A9EE9C6AC0E3F4
+```
