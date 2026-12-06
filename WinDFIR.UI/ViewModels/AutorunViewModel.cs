@@ -37,10 +37,14 @@ public class AutorunViewModel : BaseViewModel
     private int _refreshing;
     private bool _refreshPending;
     private AutorunEntry? _selectedEntry;
+    private string _emptyReason = string.Empty;
+    private readonly Func<AutorunSourceStatus>? _sourceStatus;
 
-    public AutorunViewModel(IActivityIndex index)
+    /// <param name="sourceStatus">What can supply autorun data on this host (read at each refresh); null if unknown.</param>
+    public AutorunViewModel(IActivityIndex index, Func<AutorunSourceStatus>? sourceStatus = null)
     {
         _index = index;
+        _sourceStatus = sourceStatus;
         Entries = new ObservableCollection<AutorunEntry>();
         LocationFilterOptions = new List<string> { "All", "Run", "RunOnce", "User Run", "User RunOnce", "RunServices", "RunServicesOnce", "PoliciesRun", "StartupApprovedRun", "Winlogon", "IFEO" };
     }
@@ -53,6 +57,13 @@ public class AutorunViewModel : BaseViewModel
     {
         get => _selectedEntry;
         set => SetProperty(ref _selectedEntry, value);
+    }
+
+    /// <summary>Why the list is empty (shown over the grid); empty when entries are shown.</summary>
+    public string EmptyReason
+    {
+        get => _emptyReason;
+        private set => SetProperty(ref _emptyReason, value);
     }
 
     public string LocationFilter
@@ -96,10 +107,14 @@ public class AutorunViewModel : BaseViewModel
                 var locationFilter = _locationFilter;
                 var searchText = _searchText ?? string.Empty;
 
+                var unfilteredCount = 0;
                 var entries = await Task.Run(() =>
                 {
-                    var events = _index.GetEventsByCategory("Registry")
-                        .Where(e => e.Fields.TryGetValue("QueryName", out var qn) && qn != null && AutorunQueryNames.Contains(qn.ToString()!));
+                    var autorunEvents = _index.GetEventsByCategory("Registry")
+                        .Where(e => e.Fields.TryGetValue("QueryName", out var qn) && qn != null && AutorunQueryNames.Contains(qn.ToString()!))
+                        .ToList();
+                    unfilteredCount = autorunEvents.Count;
+                    IEnumerable<ActivityEvent> events = autorunEvents;
 
                     if (!string.Equals(locationFilter, "All", StringComparison.OrdinalIgnoreCase))
                     {
@@ -144,6 +159,8 @@ public class AutorunViewModel : BaseViewModel
                                 var match = Entries.FirstOrDefault(e => (e.FullKeyPath + "|" + e.Entry) == prevKey);
                                 SelectedEntry = match;
                             }
+                            EmptyReason = BuildEmptyReason(_sourceStatus?.Invoke(), unfilteredCount, entries.Count,
+                                filterActive: !string.Equals(locationFilter, "All", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(searchText));
                         });
                 }
                 catch (InvalidOperationException) { /* app shutting down */ }
@@ -181,6 +198,27 @@ public class AutorunViewModel : BaseViewModel
         };
     }
 
+    /// <summary>
+    /// Why the Autorun list is empty, worded for the analyst; empty string when entries are shown. Autorun entries
+    /// come from registry hives read offline (needs Administrator for a VSS snapshot, or configured raw hive
+    /// sources) or from the live registry when enabled in Settings (non-forensic).
+    /// </summary>
+    internal static string BuildEmptyReason(AutorunSourceStatus? source, int unfilteredCount, int shownCount, bool filterActive)
+    {
+        if (shownCount > 0)
+            return string.Empty;
+        if (unfilteredCount > 0 && filterActive)
+            return $"No entries match the current filter ({unfilteredCount:N0} autorun entries in total). Click Clear to show all.";
+        if (source is { IsAdministrator: false, LiveRegistryEnabled: false, RawHiveSourceCount: 0 })
+        {
+            return "No autorun data: the registry hives could not be read. Reading them offline needs HostWitness to run " +
+                   "as Administrator (it uses a Volume Shadow Copy). Restart as Administrator, add raw hive sources in " +
+                   "Settings, or enable the live registry in Settings (non-forensic: it reads through the live API).";
+        }
+        return "No autorun entries found in the registry hives read so far. If collection has just started, wait a " +
+               "moment; otherwise check the warnings in the status bar for hives that could not be read.";
+    }
+
     public void ClearFilters()
     {
         LocationFilter = "All";
@@ -203,3 +241,6 @@ public class AutorunEntry
     public string ValueType { get; set; } = "";
     public string FullKeyPath { get; set; } = "";
 }
+
+/// <summary>What can supply Autorun data on this host.</summary>
+public sealed record AutorunSourceStatus(bool IsAdministrator, bool LiveRegistryEnabled, int RawHiveSourceCount);

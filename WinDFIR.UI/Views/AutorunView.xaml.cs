@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,10 +11,10 @@ public partial class AutorunView : UserControl
 {
     private readonly AutorunViewModel _viewModel;
 
-    public AutorunView(IActivityIndex index)
+    public AutorunView(IActivityIndex index, Func<AutorunSourceStatus>? sourceStatus = null)
     {
         InitializeComponent();
-        _viewModel = new AutorunViewModel(index);
+        _viewModel = new AutorunViewModel(index, sourceStatus);
         DataContext = _viewModel;
         AutorunDataGrid.ItemsSource = _viewModel.Entries;
         LocationFilterComboBox.ItemsSource = _viewModel.LocationFilterOptions;

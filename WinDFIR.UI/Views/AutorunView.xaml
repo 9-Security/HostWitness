@@ -49,6 +49,12 @@
             </DataGrid.Columns>
         </DataGrid>
 
+        <!-- Empty state: why there is nothing to show (shown over the empty grid) -->
+        <TextBlock Grid.Row="1" Margin="16,40,16,0" VerticalAlignment="Top" HorizontalAlignment="Left"
+                   Foreground="#666" FontStyle="Italic" TextWrapping="Wrap" MaxWidth="640" IsHitTestVisible="False"
+                   Text="{Binding EmptyReason}"
+                   Visibility="{Binding EmptyReason, Converter={StaticResource StringToVisibilityConverter}}"/>
+
         <GridSplitter Grid.Row="2" Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="#FFD0D7E5"/>
 
         <!-- Entry Details -->

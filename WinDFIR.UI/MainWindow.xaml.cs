@@ -147,7 +147,10 @@ public partial class MainWindow : Window
         var recentFilesView = new RecentFilesView(_index);
         var prefetchView = new PrefetchView();
         var amcacheView = new AmcacheView();
-        var autorunView = new AutorunView(_index);
+        var autorunView = new AutorunView(_index, () => new AutorunSourceStatus(
+            VssSnapshotService.IsRunningAsAdmin(),
+            RegistryLivePolicy.IsLiveRegistryEnabled(_runtimeSettings),
+            _runtimeSettings.Ui?.RawHiveSources?.Count(raw => raw.SizeBytes > 0) ?? 0));
         var eventLogView = new EventLogView(_index);
         var networkView = new NetworkView(_index);
         var liveStreamView = new LiveStreamView(_index);
