@@ -211,12 +211,11 @@ public class AutorunViewModel : BaseViewModel
             return $"No entries match the current filter ({unfilteredCount:N0} autorun entries in total). Click Clear to show all.";
         if (source is { IsAdministrator: false, LiveRegistryEnabled: false, RawHiveSourceCount: 0 })
         {
-            return "No autorun data: the registry hives could not be read. Reading them offline needs HostWitness to run " +
-                   "as Administrator (it uses a Volume Shadow Copy). Restart as Administrator, add raw hive sources in " +
-                   "Settings, or enable the live registry in Settings (non-forensic: it reads through the live API).";
+            return "No autorun data: reading the registry hives needs Administrator. Restart as Administrator, add raw " +
+                   "hive sources in Settings, or enable the live registry in Settings (non-forensic).";
         }
         return "No autorun entries found in the registry hives read so far. If collection has just started, wait a " +
-               "moment; otherwise check the warnings in the status bar for hives that could not be read.";
+               "moment; otherwise check the status bar warnings for hives that could not be read.";
     }
 
     public void ClearFilters()

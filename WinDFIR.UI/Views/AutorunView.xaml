@@ -50,8 +50,8 @@
         </DataGrid>
 
         <!-- Empty state: why there is nothing to show (shown over the empty grid) -->
-        <TextBlock Grid.Row="1" Margin="16,40,16,0" VerticalAlignment="Top" HorizontalAlignment="Left"
-                   Foreground="#666" FontStyle="Italic" TextWrapping="Wrap" MaxWidth="640" IsHitTestVisible="False"
+        <TextBlock Grid.Row="1" Margin="16,36,16,0" VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                   Foreground="#666" FontStyle="Italic" TextWrapping="Wrap" IsHitTestVisible="False"
                    Text="{Binding EmptyReason}"
                    Visibility="{Binding EmptyReason, Converter={StaticResource StringToVisibilityConverter}}"/>
 
