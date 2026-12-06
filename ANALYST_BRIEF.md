@@ -51,7 +51,7 @@ HostWitness is best placed on the **front line of Windows incident response**—
 
 ## Delivered since the previous brief
 
-These items were enhancement goals in the earlier version of this brief and have shipped (v1.1.0–v1.3.1):
+These items were enhancement goals in the earlier version of this brief and have shipped (v1.1.0–v1.4.0):
 
 - **Collection trust dashboard** (red/amber/green manifest caveats) and a live-session truncation warning.
 - **Attack-chain artifact gaps closed:** WMI subscriptions (`OBJECTS.DATA`), BITS (`qmgr.db`), SRUM (`SRUDB.dat`), Scheduled Task XML, `TaskCache`, Startup folders, PowerShell history, BAM/DAM, offline `.evtx`, and a fixed Jump List DestList parser.
@@ -60,11 +60,12 @@ These items were enhancement goals in the earlier version of this brief and have
 - **Central case repository** (filesystem and HTTP intake) with integrity-gated, idempotent, resumable publishing.
 - **Supply-chain hardening:** the SQLite CVE-2025-6965 fix, and all projects report zero vulnerable packages.
 
-On `main` since v1.3.1 (not yet in a release):
+New in v1.4.0:
 
 - **Sigma rule detection** (built-in SigmaHQ rules, user rule folders, UI scan, `Agent --sigma` / `--sigma-check`), validated against SigmaHQ's real `.evtx` regression samples.
 - **Event log field extraction fixed:** named `EventData`/`UserData` fields are now extracted (previously only positional `Property_N`), and offline records from providers not installed on the analysis machine (e.g. Sysmon) are no longer dropped.
 - **Export format governance and security fixes:** SQLite exports open read-only and reject newer schema versions; `snapshotFormat` is enforced on import; hardened snapshot and SQLite evidence reads.
+- **Complete, self-reporting collection:** the agent parses offline evidence to the end, reads the newest live event log records, records per-file and per-channel coverage, and exits with code `5` whenever the exported snapshot is missing evidence (including a non-elevated run that cannot read Security).
 
 ---
 
@@ -102,7 +103,7 @@ Paths are relative to the repository root.
 |------|-----------|
 | Limits & artifact bounds | `docs/LIMITATIONS.md` |
 | Forensic assumptions | `docs/FORENSIC_ASSUMPTIONS.md` |
-| Release history | `docs/RELEASE_NOTES_1.1.0.md` – `docs/RELEASE_NOTES_1.3.1.md` |
+| Release history | `docs/RELEASE_NOTES_1.1.0.md` – `docs/RELEASE_NOTES_1.4.0.md` |
 | UI / modes | `WinDFIR.UI/MainWindow.xaml.cs` |
 | Event log | `WinDFIR.Providers/EventLogProvider.cs` |
 | Offline hive | `WinDFIR.Providers/OfflineHiveRegistryProvider.cs` |

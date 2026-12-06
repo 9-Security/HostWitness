@@ -1,6 +1,6 @@
 # HostWitness Architecture
 
-This document describes how HostWitness is put together as of **v1.3.1**: the projects, the data model, the collection pipeline, the snapshot bundle, and the case repository. Behavioural bounds of each artifact (what is and is not decoded) are in [LIMITATIONS.md](LIMITATIONS.md); forensic assumptions are in [FORENSIC_ASSUMPTIONS.md](FORENSIC_ASSUMPTIONS.md).
+This document describes how HostWitness is put together as of **v1.4.0**: the projects, the data model, the collection pipeline, the snapshot bundle, and the case repository. Behavioural bounds of each artifact (what is and is not decoded) are in [LIMITATIONS.md](LIMITATIONS.md); forensic assumptions are in [FORENSIC_ASSUMPTIONS.md](FORENSIC_ASSUMPTIONS.md).
 
 ---
 
