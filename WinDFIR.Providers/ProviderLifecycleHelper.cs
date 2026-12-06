@@ -160,41 +160,86 @@ public static class ProviderLifecycleHelper
     /// in <see cref="ProviderStopResult.TimedOut"/>; its thread may keep running, so the caller must stop accepting
     /// its events (see <see cref="ProviderEventGate"/>). Each stop runs on its own task, so a stop that blocks
     /// synchronously cannot hold up the caller either.
+    /// <para>
+    /// With <paramref name="totalTimeout"/>, the whole stop is bounded too: once it is used up, the providers not yet
+    /// stopped are all asked to stop at once and given <see cref="LateStopGrace"/> together, so several stuck
+    /// providers cannot add up to minutes (the stop takes at most <paramref name="totalTimeout"/> plus that grace).
+    /// </para>
     /// </summary>
     public static async Task<ProviderStopResult> StopProvidersAsync(
-        IEnumerable<IProvider> providers, TimeSpan stopTimeout, CancellationToken cancellationToken = default)
+        IEnumerable<IProvider> providers, TimeSpan stopTimeout, TimeSpan? totalTimeout = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(providers);
         if (stopTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(stopTimeout), "Stop timeout must be positive.");
+        if (totalTimeout is { } total && total <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(totalTimeout), "Total stop timeout must be positive.");
 
         var failures = new List<Exception>();
         var timedOut = new List<IProvider>();
-        foreach (var provider in providers.Reverse())
+        var deadline = totalTimeout is { } budget ? DateTime.UtcNow + budget : (DateTime?)null;
+        var ordered = providers.Reverse().ToList();
+        var index = 0;
+        for (; index < ordered.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var stop = Task.Run(() => provider.StopAsync(cancellationToken), CancellationToken.None);
-            try
+            var wait = stopTimeout;
+            if (deadline is { } end)
             {
-                await stop.WaitAsync(stopTimeout, cancellationToken);
+                var remaining = end - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                    break;
+                if (remaining < wait)
+                    wait = remaining;
             }
-            catch (TimeoutException)
+            var provider = ordered[index];
+            await AwaitStopAsync(provider, StartStop(provider, cancellationToken), wait, failures, timedOut, cancellationToken);
+        }
+
+        if (index < ordered.Count)
+        {
+            // Budget used up: start every remaining stop now and wait for them together.
+            var late = ordered.Skip(index).Select(p => (Provider: p, Stop: StartStop(p, cancellationToken))).ToList();
+            var graceEnd = DateTime.UtcNow + LateStopGrace;
+            foreach (var (provider, stop) in late)
             {
-                timedOut.Add(provider);
-                // Observe a late failure so it does not surface as an unobserved task exception.
-                _ = stop.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                failures.Add(new InvalidOperationException($"Failed to stop provider '{provider.Name}'.", ex));
+                var wait = graceEnd - DateTime.UtcNow;
+                await AwaitStopAsync(provider, stop, wait > TimeSpan.Zero ? wait : TimeSpan.Zero, failures, timedOut, cancellationToken);
             }
         }
 
         return new ProviderStopResult(failures, timedOut);
+    }
+
+    /// <summary>How long providers still running when the total stop budget runs out get, together, to stop.</summary>
+    public static readonly TimeSpan LateStopGrace = TimeSpan.FromSeconds(2);
+
+    private static Task StartStop(IProvider provider, CancellationToken cancellationToken) =>
+        Task.Run(() => provider.StopAsync(cancellationToken), CancellationToken.None);
+
+    private static async Task AwaitStopAsync(
+        IProvider provider, Task stop, TimeSpan wait, List<Exception> failures, List<IProvider> timedOut,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await stop.WaitAsync(wait, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            timedOut.Add(provider);
+            // Observe a late failure so it does not surface as an unobserved task exception.
+            _ = stop.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            failures.Add(new InvalidOperationException($"Failed to stop provider '{provider.Name}'.", ex));
+        }
     }
 
     public static async Task<IReadOnlyList<Exception>> StopProvidersAsync(IEnumerable<IProvider> providers, CancellationToken cancellationToken = default)

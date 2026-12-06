@@ -5,7 +5,7 @@ namespace WinDFIR.Tests;
 
 public class AutorunEmptyReasonTests
 {
-    private static readonly AutorunSourceStatus NoSource = new(IsAdministrator: false, LiveRegistryEnabled: false, RawHiveSourceCount: 0);
+    private static readonly AutorunSourceStatus NoSource = new(IsAdministrator: false, LiveRegistryProviderActive: false);
 
     [Fact]
     public void EntriesShown_NoReason()
@@ -22,21 +22,21 @@ public class AutorunEmptyReasonTests
     }
 
     [Fact]
-    public void NotAdmin_NoLiveRegistry_NoRawHives_ExplainsHowToGetData()
+    public void NotAdmin_NoLiveRegistry_ExplainsHowToGetData()
     {
         var reason = AutorunViewModel.BuildEmptyReason(NoSource, unfilteredCount: 0, shownCount: 0, filterActive: false);
         Assert.Contains("Administrator", reason);
-        Assert.Contains("raw hive", reason);
         Assert.Contains("live registry", reason);
+        Assert.Contains("restart HostWitness", reason); // the providers are built at startup only
+        Assert.DoesNotContain("raw hive", reason); // raw hive sources need Administrator too
     }
 
     [Theory]
-    [InlineData(true, false, 0)]
-    [InlineData(false, true, 0)]
-    [InlineData(false, false, 1)]
-    public void SomeSourceAvailable_DoesNotBlamePrivileges(bool admin, bool live, int raw)
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void SomeSourceAvailable_DoesNotBlamePrivileges(bool admin, bool live)
     {
-        var reason = AutorunViewModel.BuildEmptyReason(new AutorunSourceStatus(admin, live, raw), 0, 0, filterActive: false);
+        var reason = AutorunViewModel.BuildEmptyReason(new AutorunSourceStatus(admin, live), 0, 0, filterActive: false);
         Assert.DoesNotContain("Restart as Administrator", reason);
         Assert.Contains("No autorun entries found", reason);
     }

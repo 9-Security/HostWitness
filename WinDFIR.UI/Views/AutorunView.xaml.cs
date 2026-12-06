@@ -11,7 +11,7 @@ public partial class AutorunView : UserControl
 {
     private readonly AutorunViewModel _viewModel;
 
-    public AutorunView(IActivityIndex index, Func<AutorunSourceStatus>? sourceStatus = null)
+    public AutorunView(IActivityIndex index, AutorunSourceStatus? sourceStatus = null)
     {
         InitializeComponent();
         _viewModel = new AutorunViewModel(index, sourceStatus);

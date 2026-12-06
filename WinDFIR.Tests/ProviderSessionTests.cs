@@ -67,6 +67,31 @@ public class ProviderSessionTests
     }
 
     [Fact]
+    public async Task HungDispose_IsBoundedAndReported_OthersStillDisposed()
+    {
+        var release = new ManualResetEventSlim();
+        var hung = new FakeProvider("HungDispose", dispose: () => release.Wait());
+        var after = new FakeProvider("After");
+        var session = new ProviderSession(new IProvider[] { hung, after }, _ => { });
+        try
+        {
+            await session.StopAsync(TimeSpan.FromSeconds(5));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var failures = session.DisposeProviders(TimeSpan.FromMilliseconds(300));
+
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"took {watch.Elapsed}");
+            // The hung dispose used up the whole budget, so the next provider is reported, not disposed.
+            Assert.Equal(2, failures.Count);
+            Assert.All(failures, f => Assert.IsType<TimeoutException>(f));
+            Assert.False(after.Disposed);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    [Fact]
     public async Task StoppedSession_CannotRestart()
     {
         using var session = new ProviderSession(new IProvider[] { new FakeProvider("A") }, _ => { });

@@ -66,7 +66,11 @@ public static class SessionPersistence
         }
     }
 
-    /// <summary>Saves index events to the given folder (timeline.json + meta.json). Returns saved event count.</summary>
+    /// <summary>
+    /// Saves index events to the given folder (timeline.json + meta.json). Returns saved event count. Both files are
+    /// written to temporary files first and then moved into place, so a save cut short (for example, the process
+    /// killed while Windows shuts down) leaves the previously saved session intact instead of a truncated file.
+    /// </summary>
     public static int Save(IActivityIndex index, string folderPath)
     {
         var events = index.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue).Take(SaveMaxEvents).ToList();
@@ -98,7 +102,8 @@ public static class SessionPersistence
             })
         };
         var timelinePath = Path.Combine(folderPath, TimelineFileName);
-        File.WriteAllText(timelinePath, JsonSerializer.Serialize(timeline, new JsonSerializerOptions { WriteIndented = true }));
+        var timelineTemp = timelinePath + TempSuffix;
+        File.WriteAllText(timelineTemp, JsonSerializer.Serialize(timeline, new JsonSerializerOptions { WriteIndented = true }));
 
         var meta = new
         {
@@ -107,10 +112,15 @@ public static class SessionPersistence
             savedAt = DateTime.UtcNow.ToString("O")
         };
         var metaPath = Path.Combine(folderPath, MetaFileName);
-        File.WriteAllText(metaPath, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
+        var metaTemp = metaPath + TempSuffix;
+        File.WriteAllText(metaTemp, JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true }));
 
+        File.Move(timelineTemp, timelinePath, overwrite: true);
+        File.Move(metaTemp, metaPath, overwrite: true);
         return events.Count;
     }
+
+    private const string TempSuffix = ".tmp";
 
     /// <summary>
     /// Saves index events asynchronously to the given folder (timeline.json + meta.json).

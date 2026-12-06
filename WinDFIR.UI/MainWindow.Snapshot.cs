@@ -389,6 +389,8 @@ public partial class MainWindow
                     return exportIndex;
                 }).ConfigureAwait(true);
 
+                // Warnings reach the session log on the 1 s status tick; take the ones raised since then too.
+                UpdateCollectionWarnings();
                 var exportOptions = BuildSnapshotExportOptions(snapshotIndex.EventCount, preflightReport);
                 await Task.Run(() => _snapshotExporter.ExportAsync(snapshotIndex, outputDir, exportOptions)).ConfigureAwait(true);
                 Mouse.OverrideCursor = null;

@@ -39,13 +39,26 @@ public static class CollectionWarnings
     /// </summary>
     public static string[] SnapshotAndClear()
     {
+        var list = new List<string>(Drain(out var suppressed));
+        if (suppressed > 0)
+            list.Add(OverflowLine(suppressed));
+        return list.ToArray();
+    }
+
+    /// <summary>
+    /// Takes the current messages and clears the queue, reporting separately how many were dropped over
+    /// <see cref="MaxMessages"/> (instead of as a final text line), for callers that keep their own count.
+    /// </summary>
+    public static string[] Drain(out int suppressed)
+    {
         var list = new List<string>();
         while (_messages.TryDequeue(out var msg))
             list.Add(msg);
-        var suppressed = Interlocked.Exchange(ref _suppressed, 0);
+        suppressed = Interlocked.Exchange(ref _suppressed, 0);
         Interlocked.Exchange(ref _count, 0);
-        if (suppressed > 0)
-            list.Add($"… {suppressed:N0} more warning(s) not kept (limit {MaxMessages}).");
         return list.ToArray();
     }
+
+    /// <summary>The line that stands for <paramref name="count"/> warnings that were not kept.</summary>
+    public static string OverflowLine(long count) => $"… {count:N0} more warning(s) not kept (limit {MaxMessages}).";
 }

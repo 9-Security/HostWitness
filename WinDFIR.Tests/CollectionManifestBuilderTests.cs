@@ -172,4 +172,27 @@ public class SessionWarningLogTests
         Assert.Equal(CollectionWarnings.MaxMessages + 1, all.Count);
         Assert.Contains("5 more warning(s) not kept", all[^1]);
     }
+
+    [Fact]
+    public void OverflowedMessage_RepeatedOnLaterTicks_IsCountedOnce()
+    {
+        var log = new SessionWarningLog();
+        log.AddRange(Enumerable.Range(0, CollectionWarnings.MaxMessages).Select(i => $"m{i}"));
+        for (var tick = 0; tick < 10; tick++)
+            log.AddRange(new[] { "locked file", "m1" });
+
+        var all = log.Snapshot();
+        Assert.Contains("… 1 more warning(s) not kept", all[^1]);
+    }
+
+    [Fact]
+    public void DroppedUpstream_IsCountedAsNotKept()
+    {
+        var log = new SessionWarningLog();
+        log.AddRange(new[] { "a" }, droppedUpstream: 7);
+        var all = log.Snapshot();
+        Assert.Equal("a", all[0]);
+        Assert.Contains("7 more warning(s) not kept", all[^1]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => log.AddRange(Array.Empty<string>(), -1));
+    }
 }

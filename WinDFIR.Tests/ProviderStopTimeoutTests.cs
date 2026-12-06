@@ -32,6 +32,33 @@ public class ProviderStopTimeoutTests
     }
 
     [Fact]
+    public async Task SeveralHungStops_AreBoundedByTotalTimeout()
+    {
+        var release = new ManualResetEventSlim();
+        var hung = Enumerable.Range(0, 5)
+            .Select(i => new StopProvider($"Hung{i}", _ => { release.Wait(); return Task.CompletedTask; }))
+            .ToArray();
+        var ok = new StopProvider("Ok", _ => Task.CompletedTask);
+        try
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            // Per provider 2 s would be 10 s in turn; the total budget caps it at 0.5 s plus the late-stop grace.
+            var result = await ProviderLifecycleHelper.StopProvidersAsync(
+                new IProvider[] { ok }.Concat(hung).ToArray(), TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(500));
+
+            Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(500) + ProviderLifecycleHelper.LateStopGrace + TimeSpan.FromSeconds(2),
+                $"took {watch.Elapsed}");
+            Assert.Equal(hung.Length, result.TimedOut.Count);
+            Assert.Empty(result.Failures);
+            Assert.True(ok.Stopped); // asked late, but it stops within the grace
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    [Fact]
     public async Task FailedStop_IsReportedAsFailureNotTimeout()
     {
         var bad = new StopProvider("Bad", _ => throw new IOException("boom"));

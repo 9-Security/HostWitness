@@ -13,6 +13,34 @@ namespace WinDFIR.Tests;
 public class SessionPersistenceTests
 {
     [Fact]
+    public void Save_OverExistingSession_ReplacesIt_AndLeavesNoTempFiles()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "HostWitness_SessionTest_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var first = new InMemoryActivityIndex(100);
+            first.AddEvent(new ActivityEvent { Timestamp = DateTime.UtcNow, Category = "Test", Action = "A", Summary = "one", Evidence = new List<EvidenceRef>() });
+            SessionPersistence.Save(first, folder);
+
+            var second = new InMemoryActivityIndex(100);
+            for (var i = 0; i < 3; i++)
+                second.AddEvent(new ActivityEvent { Timestamp = DateTime.UtcNow.AddSeconds(-i), Category = "Test", Action = "B", Summary = $"two {i}", Evidence = new List<EvidenceRef>() });
+            Assert.Equal(3, SessionPersistence.Save(second, folder));
+
+            Assert.Equal(3, SessionPersistence.GetSavedSessionInfo(folder).EventCount);
+            Assert.Equal(3, SessionPersistence.TryLoadSession(folder).Events.Count());
+            Assert.Empty(Directory.GetFiles(folder, "*.tmp"));
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                try { Directory.Delete(folder, true); } catch { /* ignore */ }
+            }
+        }
+    }
+
+    [Fact]
     public void Save_ThenGetSavedSessionInfo_ReturnsCorrectCountAndSavedAt()
     {
         var index = new InMemoryActivityIndex(100);

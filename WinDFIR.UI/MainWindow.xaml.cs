@@ -147,10 +147,10 @@ public partial class MainWindow : Window
         var recentFilesView = new RecentFilesView(_index);
         var prefetchView = new PrefetchView();
         var amcacheView = new AmcacheView();
-        var autorunView = new AutorunView(_index, () => new AutorunSourceStatus(
+        // Captured once: the registry providers above are built from these settings at startup only.
+        var autorunView = new AutorunView(_index, new AutorunSourceStatus(
             VssSnapshotService.IsRunningAsAdmin(),
-            RegistryLivePolicy.IsLiveRegistryEnabled(_runtimeSettings),
-            _runtimeSettings.Ui?.RawHiveSources?.Count(raw => raw.SizeBytes > 0) ?? 0));
+            LiveRegistryProviderActive: _registryProvider != null));
         var eventLogView = new EventLogView(_index);
         var networkView = new NetworkView(_index);
         var liveStreamView = new LiveStreamView(_index);

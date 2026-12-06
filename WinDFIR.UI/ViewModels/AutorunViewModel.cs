@@ -38,10 +38,10 @@ public class AutorunViewModel : BaseViewModel
     private bool _refreshPending;
     private AutorunEntry? _selectedEntry;
     private string _emptyReason = string.Empty;
-    private readonly Func<AutorunSourceStatus>? _sourceStatus;
+    private readonly AutorunSourceStatus? _sourceStatus;
 
-    /// <param name="sourceStatus">What can supply autorun data on this host (read at each refresh); null if unknown.</param>
-    public AutorunViewModel(IActivityIndex index, Func<AutorunSourceStatus>? sourceStatus = null)
+    /// <param name="sourceStatus">What can supply autorun data in this run (fixed at startup); null if unknown.</param>
+    public AutorunViewModel(IActivityIndex index, AutorunSourceStatus? sourceStatus = null)
     {
         _index = index;
         _sourceStatus = sourceStatus;
@@ -159,7 +159,7 @@ public class AutorunViewModel : BaseViewModel
                                 var match = Entries.FirstOrDefault(e => (e.FullKeyPath + "|" + e.Entry) == prevKey);
                                 SelectedEntry = match;
                             }
-                            EmptyReason = BuildEmptyReason(_sourceStatus?.Invoke(), unfilteredCount, entries.Count,
+                            EmptyReason = BuildEmptyReason(_sourceStatus, unfilteredCount, entries.Count,
                                 filterActive: !string.Equals(locationFilter, "All", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(searchText));
                         });
                 }
@@ -200,8 +200,9 @@ public class AutorunViewModel : BaseViewModel
 
     /// <summary>
     /// Why the Autorun list is empty, worded for the analyst; empty string when entries are shown. Autorun entries
-    /// come from registry hives read offline (needs Administrator for a VSS snapshot, or configured raw hive
-    /// sources) or from the live registry when enabled in Settings (non-forensic).
+    /// come from registry hives read offline, which needs Administrator (through a VSS snapshot, or raw hive
+    /// sources read from the physical disk), or from the live registry provider when it was enabled in Settings at
+    /// startup (non-forensic).
     /// </summary>
     internal static string BuildEmptyReason(AutorunSourceStatus? source, int unfilteredCount, int shownCount, bool filterActive)
     {
@@ -209,10 +210,10 @@ public class AutorunViewModel : BaseViewModel
             return string.Empty;
         if (unfilteredCount > 0 && filterActive)
             return $"No entries match the current filter ({unfilteredCount:N0} autorun entries in total). Click Clear to show all.";
-        if (source is { IsAdministrator: false, LiveRegistryEnabled: false, RawHiveSourceCount: 0 })
+        if (source is { IsAdministrator: false, LiveRegistryProviderActive: false })
         {
-            return "No autorun data: reading the registry hives needs Administrator. Restart as Administrator, add raw " +
-                   "hive sources in Settings, or enable the live registry in Settings (non-forensic).";
+            return "No autorun data: reading the registry hives needs Administrator. Restart HostWitness as " +
+                   "Administrator, or enable the live registry in Settings (non-forensic) and restart HostWitness.";
         }
         return "No autorun entries found in the registry hives read so far. If collection has just started, wait a " +
                "moment; otherwise check the status bar warnings for hives that could not be read.";
@@ -241,5 +242,5 @@ public class AutorunEntry
     public string FullKeyPath { get; set; } = "";
 }
 
-/// <summary>What can supply Autorun data on this host.</summary>
-public sealed record AutorunSourceStatus(bool IsAdministrator, bool LiveRegistryEnabled, int RawHiveSourceCount);
+/// <summary>What can supply Autorun data in this run: fixed at startup, when the registry providers are built.</summary>
+public sealed record AutorunSourceStatus(bool IsAdministrator, bool LiveRegistryProviderActive);

@@ -364,8 +364,9 @@ public partial class MainWindow
     {
         if (CollectionWarningsTextBlock == null)
             return;
-        var messages = CollectionWarnings.SnapshotAndClear();
-        _sessionWarnings.AddRange(messages); // kept for the next export (manifest collectionWarnings)
+        var drained = CollectionWarnings.Drain(out var suppressed);
+        _sessionWarnings.AddRange(drained, suppressed); // kept for the next export (manifest collectionWarnings)
+        var messages = suppressed > 0 ? drained.Append(CollectionWarnings.OverflowLine(suppressed)).ToArray() : drained;
         if (messages.Length == 0)
         {
             CollectionWarningsTextBlock.Visibility = Visibility.Collapsed;

@@ -52,10 +52,11 @@ public sealed class ProviderSession : IDisposable
     /// Stops every provider, each within <paramref name="stopTimeout"/>, then stops forwarding events from all of
     /// them. Providers that did not stop in time are in <see cref="ProviderStopResult.TimedOut"/>.
     /// </summary>
-    public async Task<ProviderStopResult> StopAsync(TimeSpan stopTimeout)
+    /// <param name="totalTimeout">Optional bound on the whole stop (see <see cref="ProviderLifecycleHelper.StopProvidersAsync(IEnumerable{IProvider}, TimeSpan, TimeSpan?, CancellationToken)"/>).</param>
+    public async Task<ProviderStopResult> StopAsync(TimeSpan stopTimeout, TimeSpan? totalTimeout = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var result = await ProviderLifecycleHelper.StopProvidersAsync(Providers, stopTimeout).ConfigureAwait(false);
+        var result = await ProviderLifecycleHelper.StopProvidersAsync(Providers, stopTimeout, totalTimeout).ConfigureAwait(false);
         foreach (var (_, gate, _) in _subscriptions)
             gate.Close();
         foreach (var provider in result.TimedOut)
@@ -64,17 +65,28 @@ public sealed class ProviderSession : IDisposable
         return result;
     }
 
+    /// <summary>Default bound on <see cref="DisposeProviders"/> as a whole.</summary>
+    public static readonly TimeSpan DefaultDisposeTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Unsubscribes from every provider and disposes the disposable ones, except providers abandoned by
     /// <see cref="StopAsync"/>: their thread may still be blocked, and disposing them could block the host too.
+    /// Disposal is bounded as a whole by <paramref name="timeout"/> (default <see cref="DefaultDisposeTimeout"/>):
+    /// a provider left half torn down by a failed stop can block in Dispose, and the host must still exit. A
+    /// provider whose Dispose does not finish in time, and any not reached before the time is up, are reported as
+    /// failures and left undisposed.
     /// </summary>
     /// <returns>Failures from individual disposals; one failing provider does not stop the others.</returns>
-    public IReadOnlyList<Exception> DisposeProviders()
+    public IReadOnlyList<Exception> DisposeProviders(TimeSpan? timeout = null)
     {
         if (_disposed)
             return Array.Empty<Exception>();
         _disposed = true;
 
+        var budget = timeout ?? DefaultDisposeTimeout;
+        if (budget <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Dispose timeout must be positive.");
+        var deadline = DateTime.UtcNow + budget;
         var failures = new List<Exception>();
         foreach (var (provider, gate, handler) in _subscriptions)
         {
@@ -82,12 +94,32 @@ public sealed class ProviderSession : IDisposable
             try
             {
                 provider.EventProduced -= handler;
-                if (!_abandoned.Contains(provider))
-                    (provider as IDisposable)?.Dispose();
             }
             catch (Exception ex)
             {
-                failures.Add(new InvalidOperationException($"Failed to dispose provider '{provider.Name}'.", ex));
+                failures.Add(new InvalidOperationException($"Failed to unsubscribe from provider '{provider.Name}'.", ex));
+            }
+            if (_abandoned.Contains(provider) || provider is not IDisposable disposable)
+                continue;
+
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                failures.Add(new TimeoutException($"Provider '{provider.Name}' was not disposed: the dispose time limit ({budget.TotalSeconds:0.#} s) was used up."));
+                continue;
+            }
+            var dispose = Task.Run(disposable.Dispose);
+            try
+            {
+                if (!dispose.Wait(remaining))
+                {
+                    _ = dispose.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    failures.Add(new TimeoutException($"Provider '{provider.Name}' did not finish disposing within the time limit ({budget.TotalSeconds:0.#} s); it was abandoned."));
+                }
+            }
+            catch (AggregateException ex)
+            {
+                failures.Add(new InvalidOperationException($"Failed to dispose provider '{provider.Name}'.", ex.InnerException ?? ex));
             }
         }
         return failures;

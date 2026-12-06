@@ -100,7 +100,14 @@ internal static class Program
         using var cts = new CancellationTokenSource();
         // The session stops forwarding events once providers are stopped, so a provider abandoned with its thread
         // still running cannot add events while the index is analysed and exported.
-        using var session = new ProviderSession(providers, index.AddEvent);
+        var session = new ProviderSession(providers, index.AddEvent);
+        // Disposal is bounded (a provider half torn down by a failed stop must not keep the Agent from exiting with
+        // its exit code); report what was not disposed instead of dropping it.
+        using var sessionTeardown = new DisposeAction(() =>
+        {
+            foreach (var ex in session.DisposeProviders())
+                Console.Error.WriteLine($"WARNING: {S(ex.Message)}");
+        });
 
         Console.WriteLine("Starting providers...");
         try
@@ -334,6 +341,11 @@ internal static class Program
 
     /// <summary>Untrusted text (host file names, exception messages, channel names) made safe for the console.</summary>
     private static string S(string? text) => TextSanitizer.ForDisplay(text, 1000);
+
+    private sealed class DisposeAction(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
 
     private static void ReportLiveEventLog(IEnumerable<IProvider> providers)
     {

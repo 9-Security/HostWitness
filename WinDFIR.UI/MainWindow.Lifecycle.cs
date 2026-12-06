@@ -59,6 +59,8 @@ public partial class MainWindow
         if (StaticTabControl != null) StaticTabControl.SelectedIndex = 0;
         if (DynamicTabControl != null) DynamicTabControl.SelectedIndex = -1;
         UpdateSharedContent();
+        if (Application.Current != null)
+            Application.Current.SessionEnding += OnWindowsSessionEnding;
         try
         {
             // Restore session before starting live providers to avoid mixing restored + new live events.
@@ -144,8 +146,8 @@ public partial class MainWindow
         }
 
         // Persist the LIVE index as the restorable session, never an opened read-only snapshot: a snapshot
-        // is already a file on disk, and saving it here would discard this run's live capture (and an empty
-        // snapshot would wrongly clear a previously saved session). Empty live timeline still clears, by design.
+        // is already a file on disk, and saving it here would discard this run's live capture. An empty live
+        // timeline leaves any saved session as it is: there is nothing to save, and nobody was asked.
         var current = _index;
 
         // Ask instead of always saving: a live run collects events within seconds, so an automatic save made
@@ -172,17 +174,21 @@ public partial class MainWindow
 
         e.Cancel = true;
         _isSavingSessionOnClose = true;
+        Title = ClosingTitle;
         try
         {
-            // Bounded: a provider stuck in I/O must not keep the window from closing. Once stopped, the session
-            // forwards nothing more, so post-stop callbacks (including an abandoned provider's) cannot touch the
-            // index while the session is saved. Abandoned providers are not disposed (that could block too).
-            var stopResult = await _providerSession.StopAsync(TimeSpan.FromSeconds(ExitStopTimeoutSeconds));
+            // Bounded: a provider stuck in I/O must not keep the window from closing, and several stuck providers
+            // must not add up either (total budget). Once stopped, the session forwards nothing more, so post-stop
+            // callbacks (including an abandoned provider's) cannot touch the index while the session is saved.
+            // Abandoned providers are not disposed, and disposal of the rest is bounded too (off the UI thread).
+            var stopResult = await _providerSession.StopAsync(
+                TimeSpan.FromSeconds(ExitStopTimeoutSeconds), TimeSpan.FromSeconds(ExitStopTotalTimeoutSeconds));
             LogProviderLifecycleExceptions("Provider stop on exit failed", stopResult.Failures);
             foreach (var provider in stopResult.TimedOut)
                 LogToAppLog("Provider stop on exit", new TimeoutException(
-                    $"Provider '{provider.Name}' did not stop within {ExitStopTimeoutSeconds} s and was abandoned."));
-            LogProviderLifecycleExceptions("Provider dispose on exit failed", _providerSession.DisposeProviders());
+                    $"Provider '{provider.Name}' did not stop in time and was abandoned."));
+            var session = _providerSession;
+            LogProviderLifecycleExceptions("Provider dispose on exit failed", await Task.Run(() => session.DisposeProviders()));
 
             if (stopResult.Failures.Count > 0 || stopResult.TimedOut.Count > 0)
             {
@@ -196,7 +202,7 @@ public partial class MainWindow
             var folder = SessionPersistence.GetDefaultSessionFolder();
             if (sessionAction == SessionCloseAction.Save)
                 await SessionPersistence.SaveAsync(current, folder);
-            else
+            else if (sessionAction == SessionCloseAction.Clear)
                 SessionPersistence.ClearSavedSession(folder);
         }
         catch (Exception ex)
@@ -215,6 +221,40 @@ public partial class MainWindow
     /// <summary>Longest wait per provider when closing; a provider still running after it is abandoned.</summary>
     private const int ExitStopTimeoutSeconds = 15;
 
+    /// <summary>Longest wait for all providers together when closing (plus a short grace for the rest).</summary>
+    private const int ExitStopTotalTimeoutSeconds = 30;
+
+    /// <summary>Longest the session save may hold up a Windows logoff or shutdown.</summary>
+    private const int SessionEndSaveTimeoutSeconds = 20;
+
+    private const string ClosingTitle = "HostWitness - closing (stopping collection)…";
+
+    /// <summary>
+    /// Windows is logging off or shutting down: <see cref="Window.Closing"/> is not raised then and nobody can
+    /// answer a prompt, so save the live session (if it has events) rather than lose the capture. The next start
+    /// offers it for restore as usual. Providers are still running, which the index allows (concurrent reads);
+    /// the save writes temporary files first, so being killed mid-save keeps the previous session intact.
+    /// </summary>
+    private void OnWindowsSessionEnding(object? sender, SessionEndingCancelEventArgs e)
+    {
+        if (_allowCloseAfterSessionSave || _isSavingSessionOnClose)
+            return;
+        try
+        {
+            var current = _index;
+            if (!current.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue).Any())
+                return;
+            var save = SessionPersistence.SaveAsync(current, SessionPersistence.GetDefaultSessionFolder());
+            if (!save.Wait(TimeSpan.FromSeconds(SessionEndSaveTimeoutSeconds)))
+                LogToAppLog("Session save at Windows session end", new TimeoutException(
+                    $"The session was not saved within {SessionEndSaveTimeoutSeconds} s."));
+        }
+        catch (Exception ex)
+        {
+            LogToAppLog("Session save at Windows session end failed", ex);
+        }
+    }
+
     internal enum SessionCloseAction
     {
         /// <summary>Save the live timeline as the session offered for restore at next start.</summary>
@@ -223,16 +263,19 @@ public partial class MainWindow
         /// <summary>Remove any saved session (nothing to restore next time).</summary>
         Clear,
 
+        /// <summary>Leave any saved session as it is (nothing to save, and the analyst was not asked).</summary>
+        KeepSaved,
+
         /// <summary>The analyst cancelled closing.</summary>
         KeepOpen
     }
 
     /// <summary>
-    /// What closing does with the session. An empty timeline clears it (no stale evidence offered for restore);
-    /// otherwise the analyst's answer decides, and only an explicit Yes saves.
+    /// What closing does with the session. An empty timeline leaves any saved session alone (the analyst was not
+    /// asked, so nothing is deleted on their behalf); otherwise their answer decides, and only an explicit Yes saves.
     /// </summary>
     internal static SessionCloseAction DecideSessionCloseAction(bool hasEvents, MessageBoxResult answer) =>
-        !hasEvents ? SessionCloseAction.Clear
+        !hasEvents ? SessionCloseAction.KeepSaved
         : answer switch
         {
             MessageBoxResult.Yes => SessionCloseAction.Save,
