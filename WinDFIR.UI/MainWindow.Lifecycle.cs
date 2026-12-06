@@ -1,0 +1,370 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Net.Http;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using WinDFIR.Core;
+using WinDFIR.Core.Entities;
+using WinDFIR.Core.Analysis;
+using WinDFIR.Core.Index;
+using WinDFIR.Core.Normalization;
+using WinDFIR.Core.Snapshot;
+using WinDFIR.Core.Repository;
+using WinDFIR.Core.Settings;
+using WinDFIR.Providers;
+using WinDFIR.UI.Services;
+using WinDFIR.UI.ViewModels;
+using WinDFIR.UI.Views;
+
+namespace WinDFIR.UI;
+
+/// <summary>Window startup and shutdown, last-session restore and save, layout save and restore.</summary>
+public partial class MainWindow
+{
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        // Apply saved layout if present (position, size, detached tabs). Startup tab is always System Info.
+        var layoutState = LayoutPersistence.LoadState();
+        if (layoutState != null)
+        {
+            var left = layoutState.Left;
+            var top = layoutState.Top;
+            var width = layoutState.Width;
+            var height = layoutState.Height;
+            if (!double.IsNaN(width) && width > 200) Width = width;
+            if (!double.IsNaN(height) && height > 200) Height = height;
+            if (!double.IsNaN(left) && left >= -100) Left = left;
+            if (!double.IsNaN(top) && top >= -100) Top = top;
+
+            foreach (var detached in layoutState.DetachedDynamicTabs)
+                DetachDynamicTab(detached.Key, detached);
+            foreach (var detached in layoutState.DetachedStaticTabs)
+                DetachStaticTab(detached.Key, detached);
+        }
+
+        // Default startup tab: System Info (static index 0), no dynamic tab selected
+        _mainViewModel.SelectedStaticTabIndex = 0;
+        _mainViewModel.SelectedDynamicTabIndex = -1;
+        if (StaticTabControl != null) StaticTabControl.SelectedIndex = 0;
+        if (DynamicTabControl != null) DynamicTabControl.SelectedIndex = -1;
+        UpdateSharedContent();
+        try
+        {
+            // Restore session before starting live providers to avoid mixing restored + new live events.
+            TryRestoreLastSession();
+            await StartProvidersAsync();
+            SetupDynamicViewsRefreshTimer();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Startup error: {ex.Message}", "HostWitness", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+    /// <summary>
+    /// Refreshes Timeline / Live Process / Live TCP on a timer so views stay current when few index events arrive
+    /// (FlushUiEvents only runs when the UI event queue is flushed).
+    /// </summary>
+    private void SetupDynamicViewsRefreshTimer()
+    {
+        if (_dynamicViewsRefreshTimer != null)
+            return;
+
+        _dynamicViewsRefreshTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(1)
+        };
+        _dynamicViewsRefreshTimer.Tick += (_, _) => OnDynamicViewsRefreshTimerTick();
+        _dynamicViewsRefreshTimer.Start();
+    }
+
+    private void OnDynamicViewsRefreshTimerTick()
+    {
+        if (!_isCollecting || _isDynamicPaused)
+            return;
+
+        var nowUtc = DateTime.UtcNow;
+        if ((nowUtc - _lastDynamicViewRefreshUtc).TotalMilliseconds < 1000)
+            return;
+
+        _lastDynamicViewRefreshUtc = nowUtc;
+
+        if (DynamicTabControl?.SelectedItem == TimelineTab && TimelineViewControl != null)
+            TimelineViewControl.Refresh();
+        else if (DynamicTabControl?.SelectedItem == ProcessTab && ProcessViewControl != null)
+            ProcessViewControl.Refresh();
+        else if (DynamicTabControl?.SelectedItem == LiveTcpTab && LiveTcpViewControl != null)
+            LiveTcpViewControl.Refresh();
+    }
+
+    private async void MainWindow_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+
+    {
+
+        _dynamicViewsRefreshTimer?.Stop();
+
+        // Save layout (position, size, tab selection) — only on the first close pass; Close() below
+        // re-enters this handler and we must not re-read detached-window geometry while they tear down.
+        if (!_allowCloseAfterSessionSave)
+        try
+        {
+            var dynIdx = DynamicTabControl?.SelectedIndex ?? -1;
+            var staticIdx = StaticTabControl?.SelectedIndex ?? 0;
+            LayoutPersistence.Save(
+                Left,
+                Top,
+                Width,
+                Height,
+                dynIdx,
+                staticIdx,
+                GetDetachedDynamicLayouts(),
+                GetDetachedStaticLayouts());
+        }
+        catch
+        {
+            // ignore
+        }
+
+        if (_allowCloseAfterSessionSave)
+            return;
+        if (_isSavingSessionOnClose)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        // Persist the LIVE index as the restorable session, never an opened read-only snapshot: a snapshot
+        // is already a file on disk, and saving it here would discard this run's live capture (and an empty
+        // snapshot would wrongly clear a previously saved session). Empty live timeline still clears, by design.
+        var current = _index;
+
+        e.Cancel = true;
+        _isSavingSessionOnClose = true;
+        try
+        {
+            var stopExceptions = await ProviderLifecycleHelper.StopProvidersAsync(_providers);
+            LogProviderLifecycleExceptions("Provider stop on exit failed", stopExceptions);
+
+            // Detach event handlers and dispose providers so post-stop callbacks cannot touch the index
+            // during teardown and any native resources (ETW sessions, file handles) are released. Per-
+            // provider failures must not abort the session save that follows.
+            foreach (var provider in _providers)
+            {
+                try
+                {
+                    provider.EventProduced -= OnEventProduced;
+                    (provider as IDisposable)?.Dispose();
+                }
+                catch (Exception disposeEx)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Provider dispose on exit failed: {disposeEx.Message}");
+                }
+            }
+
+            if (stopExceptions.Count > 0)
+            {
+                MessageBox.Show(
+                    "One or more providers failed to stop cleanly during exit. See the application log for details.",
+                    "Provider Shutdown",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+
+            var folder = SessionPersistence.GetDefaultSessionFolder();
+            if (current.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue).Any())
+                await SessionPersistence.SaveAsync(current, folder);
+            else
+                SessionPersistence.ClearSavedSession(folder);
+        }
+        catch (Exception ex)
+        {
+            LogToAppLog("Session save on exit failed", ex);
+            System.Diagnostics.Debug.WriteLine($"Session save on exit failed: {ex.Message}");
+            MessageBox.Show($"Session save on exit failed.\n\n{ex.Message}", "Session Save", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _isSavingSessionOnClose = false;
+            _allowCloseAfterSessionSave = true;
+            Close();
+        }
+    }
+    private void LogProviderLifecycleExceptions(string context, IReadOnlyCollection<Exception> exceptions)
+    {
+        foreach (var exception in exceptions)
+        {
+            LogToAppLog(context, exception);
+            System.Diagnostics.Debug.WriteLine($"{context}: {exception.Message}");
+        }
+    }
+
+    private void TryRestoreLastSession()
+    {
+        var folder = SessionPersistence.GetDefaultSessionFolder();
+        var sessionInfo = SessionPersistence.GetSavedSessionInfo(folder);
+        if (sessionInfo.EventCount <= 0) return;
+        if (sessionInfo.SessionSchemaVersion > SessionPersistence.CurrentSessionSchemaVersion)
+        {
+            MessageBox.Show(
+                "A saved session was found, but it was written by a newer version of HostWitness. Update HostWitness to restore this session.",
+                "Restore session",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+        var savedAtLabel = string.IsNullOrEmpty(sessionInfo.SavedAt) ? "" : $" (saved {ParseSavedAtLabel(sessionInfo.SavedAt)})";
+        var retentionWarning = string.Empty;
+        if (_index is InMemoryActivityIndex memoryIndex &&
+            memoryIndex.MaxEventCapacity > 0 &&
+            sessionInfo.EventCount > memoryIndex.MaxEventCapacity)
+        {
+            retentionWarning = $"\n\nCurrent live index cap is {memoryIndex.MaxEventCapacity:N0} events, so restore will keep the newest {memoryIndex.MaxEventCapacity:N0}.";
+        }
+
+        var result = MessageBox.Show(
+            $"Restore previous session? ({sessionInfo.EventCount:N0} events{savedAtLabel}){retentionWarning}",
+            "Restore session",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (result != MessageBoxResult.Yes) return;
+        try
+        {
+            var loadResult = SessionPersistence.TryLoadSession(folder);
+            if (!loadResult.Success)
+            {
+                var detail = loadResult.Failure switch
+                {
+                    SessionLoadFailureKind.UnsupportedSchemaVersion =>
+                        "This session format is not supported by this build.",
+                    SessionLoadFailureKind.MissingOrEmptyTimeline =>
+                        "Session metadata exists but the timeline file is missing or empty.",
+                    SessionLoadFailureKind.TimelineParseError =>
+                        "The timeline file could not be read.",
+                    _ => "Unknown error."
+                };
+                MessageBox.Show(detail, "Restore session", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var events = loadResult.Events;
+            foreach (var evt in events)
+                _index.AddEvent(evt);
+
+            TimelineViewControl?.Refresh();
+
+            if (_index is InMemoryActivityIndex currentIndex &&
+                currentIndex.MaxEventCapacity > 0 &&
+                events.Count > currentIndex.MaxEventCapacity)
+            {
+                MessageBox.Show(
+                    $"Loaded {events.Count:N0} events from session. The current live index retained the newest {currentIndex.MaxEventCapacity:N0} events.",
+                    "Session restored",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+                return;
+            }
+
+            MessageBox.Show($"Restored {events.Count:N0} events to the timeline.", "Session restored", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            LogToAppLog("Session restore failed", ex);
+            MessageBox.Show($"Failed to restore session: {ex.Message}", "Restore session", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>Appends a single line to %AppData%\HostWitness\logs\app.log for runtime errors (Session/Layout/SQLite etc.).</summary>
+    private static void LogToAppLog(string context, Exception ex)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HostWitness", "logs");
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "app.log");
+            var line = $"[{DateTime.UtcNow:O}] {context}: {ex.Message}{Environment.NewLine}";
+            File.AppendAllText(path, line);
+        }
+        catch
+        {
+            // ignore logging failures
+        }
+    }
+
+    private static string ParseSavedAtLabel(string savedAtUtc)
+    {
+        if (string.IsNullOrEmpty(savedAtUtc)) return "";
+        if (DateTime.TryParse(savedAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out var utc))
+            return utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        return savedAtUtc;
+    }
+
+    private void SaveSessionMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var current = _snapshotIndex ?? _index;
+        try
+        {
+            var folder = SessionPersistence.GetDefaultSessionFolder();
+            var count = SessionPersistence.Save(current, folder);
+            MessageBox.Show($"Session saved ({count} events). You can restore it on next start.", "Save session", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            LogToAppLog("Save session (menu) failed", ex);
+            MessageBox.Show($"Failed to save session: {ex.Message}", "Save session", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void SaveLayoutMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dynIdx = DynamicTabControl?.SelectedIndex ?? -1;
+            var staticIdx = StaticTabControl?.SelectedIndex ?? 0;
+            LayoutPersistence.Save(
+                Left,
+                Top,
+                Width,
+                Height,
+                dynIdx,
+                staticIdx,
+                GetDetachedDynamicLayouts(),
+                GetDetachedStaticLayouts());
+            MessageBox.Show("Layout saved. It will be restored on next start.", "Save layout", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            LogToAppLog("Save layout failed", ex);
+            MessageBox.Show($"Failed to save layout: {ex.Message}", "Save layout", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void RestoreLayoutMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HostWitness", "layout.json");
+            if (File.Exists(path)) File.Delete(path);
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            _mainViewModel.SelectedStaticTabIndex = 0;
+            _mainViewModel.SelectedDynamicTabIndex = -1;
+            if (StaticTabControl != null) StaticTabControl.SelectedIndex = 0;
+            if (DynamicTabControl != null) DynamicTabControl.SelectedIndex = -1;
+            UpdateSharedContent();
+            MessageBox.Show("Layout reset to default. Position/size will be centered on next start.", "Restore layout", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            LogToAppLog("Restore layout failed", ex);
+            MessageBox.Show($"Failed to restore layout: {ex.Message}", "Restore layout", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+}

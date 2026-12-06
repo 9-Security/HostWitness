@@ -104,7 +104,7 @@ Paths are relative to the repository root.
 | Limits & artifact bounds | `docs/LIMITATIONS.md` |
 | Forensic assumptions | `docs/FORENSIC_ASSUMPTIONS.md` |
 | Release history | `docs/RELEASE_NOTES_1.1.0.md` – `docs/RELEASE_NOTES_1.4.0.md` |
-| UI / modes | `WinDFIR.UI/MainWindow.xaml.cs` |
+| UI / modes | `WinDFIR.UI/MainWindow.xaml.cs` and its `MainWindow.*.cs` partials |
 | Event log | `WinDFIR.Providers/EventLogProvider.cs` |
 | Offline hive | `WinDFIR.Providers/OfflineHiveRegistryProvider.cs` |
 | Artifact parsers | `WinDFIR.Providers/Parsers/` |

@@ -11,7 +11,7 @@
 | §3 Index 持久化 | ✅ Session 還原（含 schema 版本檢查）與 SQLite 匯出／分頁載入已實作；**完整 canonical store 未實作**，仍依決策框架 |
 | §4 Docking | ⏸ 以 Detach／Restore 滿足需求，未開工 |
 | §5 P/Invoke | ✅ `SafeRegistryHandle`、無 `DangerousGetHandle`，註解與文件連結已補 |
-| §6 `MainWindow.xaml.cs` 過大 | ❌ **新增**：約 4,600 行，為目前最大結構債 |
+| §6 `MainWindow.xaml.cs` 過大 | 🔶 **進行中**：已拆成依功能的 partial 檔（主檔 458 行，最大 627 行）；尚未抽成可測試的服務 |
 | §7 匯出格式版本治理 | ✅ SQLite 唯讀開啟並拒絕較新版本；snapshot `snapshotFormat` 已強制檢查（2026-12-05） |
 | §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
@@ -133,11 +133,24 @@
 
 ## 6. `MainWindow.xaml.cs` 過大（新增）
 
-**現狀**：`WinDFIR.UI/MainWindow.xaml.cs` 約 **4,600 行**，遠超其他檔案（次大為 `ETWMonitorProvider.cs` 約 1,100 行）。其中仍包含：live index 與 provider 生命週期、UI 事件佇列與刷新計時器、snapshot 開啟（完整性驗證、匯入、trust window）與匯出、SQLite 匯出／載入、session 儲存／還原、case repository 發布、cross-source 觸發、狀態列診斷（ETW drop、UI backpressure、`LiveCollectionAssessor`）。
+**現狀（2026-12-06 第一階段後）**：原本統計的「約 4,600 行」有約 1,900 行是早期換行轉換造成的多餘空行（實際 2,728 行）；已移除，並把 `MainWindow` 依功能拆成 partial 檔，**未改任何邏輯**：
+
+| 檔案 | 內容 | 行數 |
+|------|------|------|
+| `MainWindow.xaml.cs` | 欄位、建構函式、快捷鍵、分頁切換、小型按鈕處理 | 458 |
+| `MainWindow.Lifecycle.cs` | 啟動／關閉、上次 session 還原與儲存、版面儲存與還原 | 370 |
+| `MainWindow.DetachedTabs.cs` | 分頁 Detach／Restore（動態與靜態分頁）與其工具列 | 566 |
+| `MainWindow.Collection.cs` | provider 啟動、事件進 index 與 UI 佇列、index 修剪、狀態列 | 466 |
+| `MainWindow.Snapshot.cs` | snapshot 開啟／關閉、SQLite、Collection Trust、匯出（選項、preflight）、case repository 發布 | 627 |
+| `MainWindow.OfflineLoads.cs` | File ▸ Load 四種離線來源（共用一個 `LoadOfflineSourceAsync`，原為四份重複程式） | 218 |
+| `MainWindow.Tools.cs` | 結束、設定、Registry 搜尋、診斷匯出、About | 160 |
+| `MainWindow.Sigma.cs` | Sigma 掃描 | 103 |
+
+**仍待處理**：上述仍是 code-behind，無法單元測試。內容包含：live index 與 provider 生命週期、UI 事件佇列與刷新計時器、snapshot 開啟（完整性驗證、匯入、trust window）與匯出、SQLite 匯出／載入、session 儲存／還原、case repository 發布、cross-source 觸發、狀態列診斷（ETW drop、UI backpressure、`LiveCollectionAssessor`）。
 
 **影響**：這些流程無法單元測試（目前 UI 相關測試只涵蓋 pure helper，例如 merged MFT 的 `BuildMergedEntries`）；功能交錯，修改一處容易影響他處。
 
-**建議**：見「中長期排程」優先 1。可先抽的低風險邊界：
+**建議**：見「中長期排程」優先 1。下一階段把下列邊界抽成可測試的服務：
 - provider 啟停 + 事件正規化進 index 的管線（Agent 已有相同流程，可共用一個 Core 服務）；
 - snapshot 開啟流程（verify → import → trust report）；
 - publish 流程（`ArtifactSinkFactory` + 進度回報）。
@@ -253,4 +266,4 @@
 
 ---
 
-**文件更新**：2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-06（§6 第一階段：移除多餘空行、依功能拆成 partial 檔、合併四個離線載入處理）；2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
