@@ -47,9 +47,10 @@ public partial class MainWindow
             if (!double.IsNaN(left) && left >= -100) Left = left;
             if (!double.IsNaN(top) && top >= -100) Top = top;
 
-            foreach (var detached in layoutState.DetachedDynamicTabs)
+            var (detachedDynamic, detachedStatic) = MainViewModel.SortDetachedTabs(layoutState);
+            foreach (var detached in detachedDynamic)
                 DetachDynamicTab(detached.Key, detached);
-            foreach (var detached in layoutState.DetachedStaticTabs)
+            foreach (var detached in detachedStatic)
                 DetachStaticTab(detached.Key, detached);
         }
 

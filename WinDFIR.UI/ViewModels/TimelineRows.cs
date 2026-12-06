@@ -50,7 +50,11 @@ public sealed class TimelineRow
     public ActivityEvent Event { get; }
     public DateTime DisplayTime { get; }
     public TimelineGroup Group { get; }
-    public string GroupLabel => Event.Category;
+    /// <summary>The activity group's name, as in the legend (matches the row's colour).</summary>
+    public string GroupLabel => TimelineGroups.Label(Group);
+
+    /// <summary>The event's own category (e.g. "Security" inside "Logon / security").</summary>
+    public string CategoryText => Event.Category;
     public string DateText => DisplayTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     public string TimeText => DisplayTime.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
 

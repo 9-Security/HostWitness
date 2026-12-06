@@ -11,7 +11,7 @@ namespace WinDFIR.Core.Index;
 /// Per specification: indexes by ProcessKey, UserKey, FileKey, Time range.
 /// Supports configurable max events (0 = unbounded) and periodic TrimAllQueues to reclaim memory from secondary indexes.
 /// </summary>
-public class InMemoryActivityIndex : IActivityIndex
+public class InMemoryActivityIndex : IActivityIndex, IVersionedActivityIndex
 {
     private const int DefaultMaxEvents = 200_000;
     private const int EvictionBatchSize = 500;
@@ -29,10 +29,14 @@ public class InMemoryActivityIndex : IActivityIndex
     private long _nextEventId;
     private long _evictedEvents;
     private long _droppedEvents;
+    private long _version;
 
     public long EvictedEvents => Interlocked.Read(ref _evictedEvents);
     public long DroppedEvents => Interlocked.Read(ref _droppedEvents);
     public long EventCount => Interlocked.Read(ref _eventCount);
+
+    /// <summary>Changes after every add (and the evictions it causes) and every clear.</summary>
+    public long Version => Interlocked.Read(ref _version);
     public int MaxEventCapacity => _maxEvents;
 
     public InMemoryActivityIndex(int? maxEvents = null)
@@ -92,6 +96,7 @@ public class InMemoryActivityIndex : IActivityIndex
         AddToIndex(_eventsByCategoryAndAction, categoryAction, indexed);
 
         EnforceCapacity();
+        Interlocked.Increment(ref _version); // after the event is visible, so a reader never caches a version without it
     }
 
     public IEnumerable<ActivityEvent> GetEventsByProcess(ProcessKey processKey)
@@ -167,6 +172,7 @@ public class InMemoryActivityIndex : IActivityIndex
         Interlocked.Exchange(ref _eventCount, 0);
         Interlocked.Exchange(ref _evictedEvents, 0);
         Interlocked.Exchange(ref _droppedEvents, 0);
+        Interlocked.Increment(ref _version);
     }
 
     private void AddToIndex<TKey>(

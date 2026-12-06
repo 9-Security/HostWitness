@@ -108,9 +108,10 @@ public sealed class TimelineHistogram
         foreach (var (time, group) in points)
         {
             if (time < start) { earlier++; continue; }
-            var index = (int)((time - start).Ticks / size.Ticks);
-            if (index >= count) { later++; continue; }
-            var bucket = buckets[index];
+            // Compare as long before narrowing: a far-future outlier with small buckets overflows int.
+            var offset = (time - start).Ticks / size.Ticks;
+            if (offset >= count) { later++; continue; }
+            var bucket = buckets[(int)offset];
             switch (group)
             {
                 case TimelineGroup.Detection: bucket.Detections++; break;
@@ -130,7 +131,8 @@ public sealed class TimelineHistogram
     {
         if (time < Start || time >= End)
             return -1;
-        return (int)((time - Start).Ticks / BucketSize.Ticks);
+        var offset = (time - Start).Ticks / BucketSize.Ticks;
+        return offset < Buckets.Count ? (int)offset : -1;
     }
 
     private static (DateTime From, DateTime To, bool Trimmed) Domain(IReadOnlyList<(DateTime Time, TimelineGroup Group)> points)

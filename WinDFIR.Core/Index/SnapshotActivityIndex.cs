@@ -6,7 +6,7 @@ namespace WinDFIR.Core.Index;
 /// Read-only activity index backed by a list of events (e.g. loaded from a snapshot).
 /// AddEvent is a no-op; use only for offline snapshot viewing.
 /// </summary>
-public sealed class SnapshotActivityIndex : IActivityIndex
+public sealed class SnapshotActivityIndex : IActivityIndex, IVersionedActivityIndex
 {
     private readonly List<ActivityEvent> _events;
 
@@ -16,6 +16,9 @@ public sealed class SnapshotActivityIndex : IActivityIndex
     }
 
     public int EventCount => _events.Count;
+
+    /// <summary>Read-only: never changes.</summary>
+    public long Version => 0;
 
     public void AddEvent(ActivityEvent activityEvent)
     {

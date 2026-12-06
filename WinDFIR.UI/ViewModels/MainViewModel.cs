@@ -1,6 +1,9 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using System.Runtime.CompilerServices;
+using WinDFIR.Core.Settings;
 
 namespace WinDFIR.UI.ViewModels;
 
@@ -19,6 +22,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         "SystemInfo", "StaticProcess", "RecentFiles", "Prefetch", "Amcache", "Autorun", "EventLog", "Network", "BrowsingHistory", "MFT"
     };
+
+    /// <summary>
+    /// Sorts a saved layout's detached tabs by the row each key belongs to now, not the row it was saved under: a
+    /// tab that moved rows (Detections went from static to dynamic) keeps its detached window. Unknown keys are dropped.
+    /// </summary>
+    public static (IReadOnlyList<LayoutPersistence.DetachedTabLayout> Dynamic, IReadOnlyList<LayoutPersistence.DetachedTabLayout> Static)
+        SortDetachedTabs(LayoutPersistence.LayoutState state)
+    {
+        var all = state.DetachedDynamicTabs.Concat(state.DetachedStaticTabs)
+            .GroupBy(t => t.Key, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .ToList();
+        return (all.Where(t => DynamicTabKeys.Contains(t.Key)).ToList(), all.Where(t => StaticTabKeys.Contains(t.Key)).ToList());
+    }
 
     private int _selectedDynamicTabIndex = -1;
     private int _selectedStaticTabIndex = 0;

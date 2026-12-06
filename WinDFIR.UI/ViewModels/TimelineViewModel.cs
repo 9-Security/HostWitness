@@ -197,21 +197,15 @@ public class TimelineViewModel : BaseViewModel
         var start = _startTime ?? DateTime.MinValue;
         var end = _endTime ?? DateTime.MaxValue;
 
-        var matched = ApplyFilters(_filterByProcessKey.HasValue
-            ? _index.GetEventsByProcess(_filterByProcessKey.Value)
-            : _index.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue));
-
         var counts = new int[LegendItems.Count];
         var hidden = new HashSet<TimelineGroup>(LegendItems.Where(l => !l.IsVisible).Select(l => l.Group));
         var points = new List<(DateTime Time, TimelineGroup Group)>();
         var rows = new List<TimelineRow>();
-        foreach (var activityEvent in matched)
+        foreach (var (activityEvent, display, group) in ClassifiedEvents())
         {
-            var group = TimelineGroups.Classify(activityEvent);
             counts[LegendIndex(group)]++;
             if (hidden.Contains(group))
                 continue;
-            var display = ToDisplay(activityEvent.Timestamp);
             points.Add((display, group));
             if (display >= start && display <= end)
                 rows.Add(new TimelineRow(activityEvent, display, group));
@@ -243,6 +237,42 @@ public class TimelineViewModel : BaseViewModel
         SelectedEvent = newSelection;
 
         OnPropertyChanged(nameof(IsEmpty));
+    }
+
+    private readonly record struct ClassifiedKey(string Text, string Category, string Action, string ProcessName, string Path,
+        ProcessKey? Process, IActivityIndex Index, long IndexVersion); // Index: by reference (snapshots all have version 0)
+
+    private List<(ActivityEvent Event, DateTime Display, TimelineGroup Group)>? _classified;
+    private ClassifiedKey? _classifiedKey;
+
+    /// <summary>Number of times the index was read and classified (for tests: cache hits do not count).</summary>
+    public int ClassificationScans { get; private set; }
+
+    /// <summary>
+    /// Every event passing the text / process filters, with its display time and group. Reading and classifying
+    /// the whole index is the expensive part of a refresh, so the result is reused while the filters and the index
+    /// are unchanged: legend clicks, range changes and chart zooms only re-bucket it. Indexes that cannot report
+    /// changes (<see cref="IVersionedActivityIndex"/>) are always re-read.
+    /// </summary>
+    private List<(ActivityEvent Event, DateTime Display, TimelineGroup Group)> ClassifiedEvents()
+    {
+        ClassifiedKey? key = _index is IVersionedActivityIndex versioned
+            ? new ClassifiedKey(_filterText, _filterCategory, _filterAction, _filterProcessName, _filterPath,
+                _filterByProcessKey, _index, versioned.Version) // version read before the events: see IVersionedActivityIndex
+            : null;
+        if (key is not null && _classified is not null && _classifiedKey == key)
+            return _classified;
+
+        var matched = ApplyFilters(_filterByProcessKey.HasValue
+            ? _index.GetEventsByProcess(_filterByProcessKey.Value)
+            : _index.GetEventsByTimeRange(DateTime.MinValue, DateTime.MaxValue));
+        var classified = new List<(ActivityEvent, DateTime, TimelineGroup)>();
+        foreach (var activityEvent in matched)
+            classified.Add((activityEvent, ToDisplay(activityEvent.Timestamp), TimelineGroups.Classify(activityEvent)));
+        ClassificationScans++;
+        _classified = classified;
+        _classifiedKey = key;
+        return classified;
     }
 
     /// <summary>
@@ -331,9 +361,19 @@ public class TimelineViewModel : BaseViewModel
     /// <summary>Shows every activity group again (legend chips all ticked).</summary>
     public void ShowAllGroups()
     {
-        foreach (var item in LegendItems)
-            item.ResetVisible();
+        ResetLegend(clearCounts: false);
         Refresh();
+    }
+
+    /// <summary>Ticks every legend chip again without a refresh; optionally zeroes the counts (empty view).</summary>
+    private void ResetLegend(bool clearCounts)
+    {
+        foreach (var item in LegendItems)
+        {
+            item.ResetVisible();
+            if (clearCounts)
+                item.Count = 0;
+        }
     }
 
     /// <summary>True when current filter result has no events. For empty-state UI.</summary>
@@ -341,6 +381,7 @@ public class TimelineViewModel : BaseViewModel
 
     public void ClearFilters()
     {
+        ResetLegend(clearCounts: false); // hidden activity groups are a filter too
         StartTime = null;
         EndTime = null;
         FilterText = string.Empty;
@@ -367,8 +408,7 @@ public class TimelineViewModel : BaseViewModel
         _filterProcessName = string.Empty;
         _filterPath = string.Empty;
         _filterByProcessKey = null;
-        foreach (var item in LegendItems)
-            item.ResetVisible();
+        ResetLegend(clearCounts: false);
         foreach (var name in new[]
                  {
                      nameof(StartTime), nameof(EndTime), nameof(FilterText), nameof(FilterCategory), nameof(FilterAction),
@@ -452,7 +492,7 @@ public class TimelineViewModel : BaseViewModel
         {
             using var writer = new StreamWriter(filePath, false, Encoding.UTF8);
             if (_startTime.HasValue && _endTime.HasValue)
-                writer.WriteLine("# TimeRange,{0:yyyy-MM-dd HH:mm:ss},{1:yyyy-MM-dd HH:mm:ss}", _startTime.Value, _endTime.Value);
+                writer.WriteLine("# TimeRange (UTC),{0},{1}", FormatUtc(_startTime.Value), FormatUtc(_endTime.Value));
             writer.WriteLine("Timestamp,Category,Action,Summary,SubjectProcess,SubjectUser,ObjectFile,ObjectUrl,Confidence");
             foreach (var e in Events)
             {
@@ -475,6 +515,16 @@ public class TimelineViewModel : BaseViewModel
         }
     }
 
+    /// <summary>
+    /// The range is held in display time; exports state it in UTC ("Z") so it is unambiguous next to the event
+    /// timestamps (written raw, normally UTC) whatever the analyst's time zone.
+    /// </summary>
+    public DateTime DisplayToUtc(DateTime display) =>
+        _useUtcDisplay ? DateTime.SpecifyKind(display, DateTimeKind.Utc) : DateTime.SpecifyKind(display, DateTimeKind.Local).ToUniversalTime();
+
+    private string FormatUtc(DateTime display) =>
+        DisplayToUtc(display).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
+
     private static string CsvEscape(string s)
     {
         if (string.IsNullOrEmpty(s)) return "\"\"";
@@ -489,7 +539,7 @@ public class TimelineViewModel : BaseViewModel
         try
         {
             var meta = _startTime.HasValue && _endTime.HasValue
-                ? new { timeRangeStart = _startTime.Value.ToString("O"), timeRangeEnd = _endTime.Value.ToString("O") }
+                ? new { timeRangeStart = FormatUtc(_startTime.Value), timeRangeEnd = FormatUtc(_endTime.Value) }
                 : (object?)null;
             var list = Events.Select(e => new
             {
@@ -524,6 +574,9 @@ public class TimelineViewModel : BaseViewModel
         _filterProcessName = string.Empty;
         _filterPath = string.Empty;
         _filterByProcessKey = null;
+        ResetLegend(clearCounts: true);
+        _classified = null;
+        _classifiedKey = null;
         SelectedEvent = null;
         Events.Clear();
         Rows.Clear();

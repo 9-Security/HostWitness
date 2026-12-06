@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -23,7 +24,6 @@ public sealed class TimelineOverviewChart : FrameworkElement
     private const double PlotRight = 10;
     private const double MarkerStrip = 16;
     private const double AxisHeight = 18;
-    private const double DragThreshold = 4;
 
     public static readonly DependencyProperty HistogramProperty = DependencyProperty.Register(
         nameof(Histogram), typeof(TimelineHistogram), typeof(TimelineOverviewChart),
@@ -44,8 +44,7 @@ public sealed class TimelineOverviewChart : FrameworkElement
     private readonly Popup _tooltip;
     private readonly TextBlock _tooltipText;
     private int _hoverIndex = -1;
-    private Point? _dragStart;
-    private double _dragCurrentX;
+    private readonly ChartDrag _drag = new();
 
     public TimelineOverviewChart()
     {
@@ -179,18 +178,37 @@ public sealed class TimelineOverviewChart : FrameworkElement
                 continue;
             var x = plot.Left + i * bw;
             var width = Math.Max(1, bw - gap);
-            var y = plot.Bottom;
-            for (var g = 0; g < TimelineGroups.SeriesCount; g++)
+            foreach (var (group, top, bottom) in StackSegments(bucket.Counts, max, plot.Bottom, plot.Height))
             {
-                var count = bucket.Counts[g];
-                if (count == 0)
-                    continue;
-                var height = Math.Max(1, plot.Height * count / max);
+                var height = bottom - top;
                 // 1 px surface gap between stacked segments when the segment is tall enough to keep one.
                 var drawn = height >= 3 ? height - 1 : height;
-                dc.DrawRectangle(TimelinePalette.For((TimelineGroup)g), null, new Rect(x, y - drawn, width, drawn));
-                y -= height;
+                dc.DrawRectangle(TimelinePalette.For(group), null, new Rect(x, bottom - drawn, width, drawn));
             }
+        }
+    }
+
+    /// <summary>
+    /// Vertical extent of each non-empty segment of a stacked bar. Positions come from running totals, so the bar
+    /// is exactly as tall as its total; a segment too small to see is drawn 1 px tall (overlapping the one below
+    /// rather than pushing the bar up), and nothing goes above the plot top (<paramref name="bottom"/> − <paramref name="height"/>).
+    /// </summary>
+    public static IEnumerable<(TimelineGroup Group, double Top, double Bottom)> StackSegments(
+        IReadOnlyList<int> counts, int max, double bottom, double height)
+    {
+        max = Math.Max(1, max);
+        var plotTop = bottom - height;
+        long running = 0;
+        for (var g = 0; g < Math.Min(counts.Count, TimelineGroups.SeriesCount); g++)
+        {
+            if (counts[g] <= 0)
+                continue;
+            var segmentBottom = bottom - height * running / max;
+            running += counts[g];
+            var segmentTop = Math.Min(bottom - height * running / max, segmentBottom - 1);
+            segmentTop = Math.Max(plotTop, segmentTop);
+            if (segmentBottom - segmentTop > 0)
+                yield return ((TimelineGroup)g, segmentTop, segmentBottom);
         }
     }
 
@@ -278,10 +296,10 @@ public sealed class TimelineOverviewChart : FrameworkElement
 
     private void DrawDragBand(DrawingContext dc, Rect plot)
     {
-        if (_dragStart is not { } start || Math.Abs(_dragCurrentX - start.X) < DragThreshold)
+        if (!_drag.IsBand || _drag.StartX is not { } startX)
             return;
-        var x1 = Math.Clamp(Math.Min(start.X, _dragCurrentX), plot.Left, plot.Right);
-        var x2 = Math.Clamp(Math.Max(start.X, _dragCurrentX), plot.Left, plot.Right);
+        var x1 = Math.Clamp(Math.Min(startX, _drag.CurrentX), plot.Left, plot.Right);
+        var x2 = Math.Clamp(Math.Max(startX, _drag.CurrentX), plot.Left, plot.Right);
         var fill = new SolidColorBrush(Color.FromArgb(0x22, 0x19, 0x19, 0x19));
         dc.DrawRectangle(fill, new Pen(TimelinePalette.InkPrimary, 1), new Rect(x1, 0, x2 - x1, plot.Bottom));
     }
@@ -293,9 +311,8 @@ public sealed class TimelineOverviewChart : FrameworkElement
         if (h is null)
             return;
         var position = e.GetPosition(this);
-        if (_dragStart is not null)
+        if (_drag.Move(position.X))
         {
-            _dragCurrentX = position.X;
             _tooltip.IsOpen = false;
             InvalidateVisual();
             return;
@@ -334,7 +351,7 @@ public sealed class TimelineOverviewChart : FrameworkElement
         base.OnMouseLeftButtonDown(e);
         if (e.ClickCount == 2)
         {
-            _dragStart = null;
+            _drag.Cancel();
             ReleaseMouseCapture();
             RangeCleared?.Invoke();
             e.Handled = true;
@@ -342,8 +359,7 @@ public sealed class TimelineOverviewChart : FrameworkElement
         }
         if (Histogram is null)
             return;
-        _dragStart = e.GetPosition(this);
-        _dragCurrentX = _dragStart.Value.X;
+        _drag.Begin(e.GetPosition(this).X);
         CaptureMouse();
         e.Handled = true;
     }
@@ -351,25 +367,38 @@ public sealed class TimelineOverviewChart : FrameworkElement
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
+        // End the gesture and release capture first, whatever else happens (the histogram may be gone by now).
+        var gesture = _drag.End(e.GetPosition(this).X);
+        if (IsMouseCaptured)
+            ReleaseMouseCapture();
         var h = Histogram;
-        if (_dragStart is not { } start || h is null)
-            return;
-        _dragStart = null;
-        ReleaseMouseCapture();
-        var endX = e.GetPosition(this).X;
-        if (Math.Abs(endX - start.X) >= DragThreshold)
+        if (gesture is not { } g || h is null)
         {
-            var from = TimeAt(h, Math.Min(start.X, endX));
-            var to = TimeAt(h, Math.Max(start.X, endX));
+            InvalidateVisual();
+            return;
+        }
+        var (startX, endX) = g;
+        if (Math.Abs(endX - startX) >= ChartDrag.Threshold)
+        {
+            var from = TimeAt(h, Math.Min(startX, endX));
+            var to = TimeAt(h, Math.Max(startX, endX));
             RangeSelected?.Invoke(from, to);
         }
-        else if (IndexAt(h, start.X) is var index and >= 0 && h.Buckets[index].Total + h.Buckets[index].Detections + h.Buckets[index].Anomalies > 0)
+        else if (IndexAt(h, startX) is var index and >= 0 && h.Buckets[index].Total + h.Buckets[index].Detections + h.Buckets[index].Anomalies > 0)
         {
             var bucket = h.Buckets[index];
             RangeSelected?.Invoke(bucket.Start, bucket.End.AddTicks(-1)); // click a bar: zoom to it
         }
         InvalidateVisual();
         e.Handled = true;
+    }
+
+    /// <summary>Capture lost mid-drag (Alt-Tab, a dialog): abandon the drag instead of leaving it stuck.</summary>
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (_drag.Cancel())
+            InvalidateVisual();
     }
 
     private static string TooltipText(TimelineHistogram h, TimelineBucket bucket)
@@ -428,4 +457,52 @@ public sealed class TimelineOverviewChart : FrameworkElement
 
     private void DrawText(DrawingContext dc, string text, Point at, Brush brush, double size) =>
         dc.DrawText(MakeText(text, brush, size), at);
+}
+
+/// <summary>
+/// Drag-to-select state of the overview chart, kept apart from WPF input so it can be tested. A drag shorter than
+/// <see cref="Threshold"/> is a click.
+/// </summary>
+public sealed class ChartDrag
+{
+    public const double Threshold = 4;
+
+    public double? StartX { get; private set; }
+    public double CurrentX { get; private set; }
+    public bool IsActive => StartX is not null;
+
+    /// <summary>The drag has moved far enough to draw (and select) a band.</summary>
+    public bool IsBand => StartX is { } start && Math.Abs(CurrentX - start) >= Threshold;
+
+    public void Begin(double x)
+    {
+        StartX = x;
+        CurrentX = x;
+    }
+
+    /// <summary>Tracks the pointer; false when no drag is in progress.</summary>
+    public bool Move(double x)
+    {
+        if (!IsActive)
+            return false;
+        CurrentX = x;
+        return true;
+    }
+
+    /// <summary>Ends the drag and returns where it started and ended; null when none was in progress.</summary>
+    public (double StartX, double EndX)? End(double x)
+    {
+        if (StartX is not { } start)
+            return null;
+        StartX = null;
+        return (start, x);
+    }
+
+    /// <summary>Abandons the drag; true when one was in progress.</summary>
+    public bool Cancel()
+    {
+        var wasActive = IsActive;
+        StartX = null;
+        return wasActive;
+    }
 }

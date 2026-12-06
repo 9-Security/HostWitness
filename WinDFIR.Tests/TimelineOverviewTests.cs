@@ -197,4 +197,169 @@ public class TimelineOverviewTests
         Assert.Same(target, vm.SelectedEvent);
         Assert.Same(target, vm.SelectedRow?.Event);
     }
+
+    // ---- Code review fixes (5ebe055) ----
+
+    [Fact]
+    public void Build_FarFutureOutlier_WithSmallBuckets_IsCountedLater_NotACrash()
+    {
+        // Zoomed to two minutes → 1 s buckets; (9000-01-01 − start) / 1 s overflows int.
+        var points = new List<(DateTime, TimelineGroup)> { (T0, TimelineGroup.File), (new DateTime(9000, 1, 1), TimelineGroup.File) };
+        var zoomed = TimelineHistogram.Build(points, domainStart: T0.AddMinutes(-1), domainEnd: T0.AddMinutes(1))!;
+        Assert.Equal(1, zoomed.LaterCount);
+        Assert.Equal(-1, zoomed.BucketIndexOf(new DateTime(9000, 1, 1)));
+
+        // Unzoomed: 200 events in two minutes plus one corrupt far-future timestamp.
+        var burst = Enumerable.Range(0, 200).Select(i => (T0.AddMilliseconds(i * 600), TimelineGroup.File)).ToList();
+        burst.Add((DateTime.MaxValue.AddDays(-1), TimelineGroup.Other));
+        var all = TimelineHistogram.Build(burst)!;
+        Assert.Equal(201, all.Buckets.Sum(b => b.Total) + all.EarlierCount + all.LaterCount);
+    }
+
+    [Fact]
+    public void ClearFilters_ShowsHiddenGroupsAgain()
+    {
+        var vm = new TimelineViewModel(new SnapshotActivityIndex(new[] { Ev("Process", T0), Ev("File", T0.AddMinutes(1)) }));
+        vm.Refresh();
+        vm.LegendItems.Single(l => l.Group == TimelineGroup.File).IsVisible = false;
+        Assert.Single(vm.Rows);
+
+        vm.ClearFilters();
+
+        Assert.All(vm.LegendItems, l => Assert.True(l.IsVisible));
+        Assert.Equal(2, vm.Rows.Count);
+    }
+
+    [Fact]
+    public void ClearView_ResetsLegendVisibilityAndCounts()
+    {
+        var vm = new TimelineViewModel(new SnapshotActivityIndex(new[] { Ev("File", T0) }));
+        vm.Refresh();
+        vm.LegendItems.Single(l => l.Group == TimelineGroup.File).IsVisible = false;
+
+        vm.ClearView();
+
+        Assert.All(vm.LegendItems, l => Assert.True(l.IsVisible));
+        Assert.All(vm.LegendItems, l => Assert.Equal(0, l.Count));
+    }
+
+    [Fact]
+    public void Refresh_ReusesTheClassifiedIndex_UntilFiltersOrIndexChange()
+    {
+        var index = new InMemoryActivityIndex(0);
+        index.AddEvent(Ev("File", T0));
+        var vm = new TimelineViewModel(index);
+        vm.Refresh();
+        var scans = vm.ClassificationScans;
+
+        vm.LegendItems.Single(l => l.Group == TimelineGroup.File).IsVisible = false; // legend click
+        vm.SetTimeRange(T0.AddHours(-1), T0.AddHours(1));                             // range change
+        vm.ShowAllGroups();
+        Assert.Equal(scans, vm.ClassificationScans);
+
+        vm.FilterText = "File";                                                       // filter change: re-read
+        Assert.Equal(scans + 1, vm.ClassificationScans);
+
+        index.AddEvent(Ev("File", T0.AddMinutes(1)));                                 // index change: re-read
+        vm.Refresh();
+        Assert.Equal(scans + 2, vm.ClassificationScans);
+        Assert.Equal(2, vm.Rows.Count);
+    }
+
+    [Fact]
+    public void SetIndex_ToAnotherSnapshot_DoesNotReuseTheCache()
+    {
+        var vm = new TimelineViewModel(new SnapshotActivityIndex(new[] { Ev("File", T0, "first") }));
+        vm.Refresh();
+
+        vm.SetIndex(new SnapshotActivityIndex(new[] { Ev("File", T0, "second") })); // both have version 0
+
+        Assert.Equal("second", Assert.Single(vm.Rows).Summary);
+    }
+
+    [Fact]
+    public void Export_StatesTheTimeRangeInUtc()
+    {
+        var vm = new TimelineViewModel(new SnapshotActivityIndex(new[] { Ev("File", T0) }));
+        var start = T0.AddMinutes(-5);
+        var end = T0.AddMinutes(5);
+        vm.SetTimeRange(start, end);
+        string Utc(DateTime display) => vm.DisplayToUtc(display).ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
+        var csv = Path.Combine(Path.GetTempPath(), $"hw_tl_{Guid.NewGuid():N}.csv");
+        var json = Path.ChangeExtension(csv, ".json");
+        try
+        {
+            Assert.Null(vm.ExportToCsv(csv));
+            Assert.Equal($"# TimeRange (UTC),{Utc(start)},{Utc(end)}", File.ReadLines(csv).First());
+
+            Assert.Null(vm.ExportToJson(json));
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(json));
+            Assert.Equal(Utc(start), doc.RootElement.GetProperty("meta").GetProperty("timeRangeStart").GetString());
+        }
+        finally
+        {
+            File.Delete(csv);
+            File.Delete(json);
+        }
+    }
+
+    [Fact]
+    public void StackSegments_StaysInsideThePlot_AndMatchesTheTotal()
+    {
+        const double bottom = 76, height = 60, top = bottom - height;
+
+        var crowded = TimelineOverviewChartSegments(new[] { 10_000, 1, 1, 1, 1, 1, 1, 1 }, 10_007);
+        Assert.Equal(8, crowded.Count);
+        Assert.All(crowded, s => Assert.True(s.Top >= top && s.Bottom <= bottom && s.Bottom > s.Top));
+
+        var even = TimelineOverviewChartSegments(new[] { 50, 0, 50, 0, 0, 0, 0, 0 }, 100);
+        Assert.Equal(new[] { (TimelineGroup.Execution, 46.0, 76.0), (TimelineGroup.File, 16.0, 46.0) }, even);
+
+        static List<(TimelineGroup Group, double Top, double Bottom)> TimelineOverviewChartSegments(int[] counts, int max) =>
+            WinDFIR.UI.Views.TimelineOverviewChart.StackSegments(counts, max, bottom, height).ToList();
+    }
+
+    [Fact]
+    public void ChartDrag_ClickDragAndLostCapture()
+    {
+        var drag = new WinDFIR.UI.Views.ChartDrag();
+        Assert.False(drag.Move(10));                 // no drag in progress
+        Assert.Null(drag.End(10));
+
+        drag.Begin(100);
+        drag.Move(102);
+        Assert.False(drag.IsBand);                   // under the threshold: still a click
+        drag.Move(160);
+        Assert.True(drag.IsBand);
+        Assert.Equal((100.0, 170.0), drag.End(170));
+        Assert.False(drag.IsActive);
+
+        drag.Begin(50);
+        Assert.True(drag.Cancel());                  // capture lost (Alt-Tab, dialog)
+        Assert.False(drag.Move(80));                 // later moves no longer draw a band
+        Assert.Null(drag.End(80));                   // and the button-up selects nothing
+    }
+
+    [Fact]
+    public void SortDetachedTabs_FollowsTheTabsCurrentRow()
+    {
+        var state = new WinDFIR.Core.Settings.LayoutPersistence.LayoutState
+        {
+            DetachedDynamicTabs = { new() { Key = "Timeline" } },
+            DetachedStaticTabs = { new() { Key = "Detections" }, new() { Key = "Prefetch" }, new() { Key = "Gone" } }
+        };
+
+        var (dynamicTabs, staticTabs) = MainViewModel.SortDetachedTabs(state);
+
+        Assert.Equal(new[] { "Timeline", "Detections" }, dynamicTabs.Select(t => t.Key));
+        Assert.Equal(new[] { "Prefetch" }, staticTabs.Select(t => t.Key));
+    }
+
+    [Fact]
+    public void Row_ShowsTheGroupName_AndKeepsTheCategory()
+    {
+        var row = new TimelineRow(Ev("Security", T0), T0, TimelineGroups.Classify(Ev("Security", T0)));
+        Assert.Equal(TimelineGroups.Label(TimelineGroup.Logon), row.GroupLabel);
+        Assert.Equal("Security", row.CategoryText);
+    }
 }
