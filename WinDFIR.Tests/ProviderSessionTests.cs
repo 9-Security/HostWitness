@@ -27,15 +27,17 @@ public class ProviderSessionTests
     [Fact]
     public async Task HungProvider_IsAbandoned_AndNotDisposed_OthersAre()
     {
-        var release = new ManualResetEventSlim();
-        var hung = new FakeProvider("Hung", stop: () => release.Wait());
+        // The hung stop waits without holding a thread-pool thread: a blocked thread here, plus a busy parallel
+        // test run, could starve the healthy provider's stop of a thread and make it time out too.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hung = new FakeProvider("Hung", stop: () => release.Task);
         var ok = new FakeProvider("Ok");
         var received = 0;
         var session = new ProviderSession(new IProvider[] { ok, hung }, _ => Interlocked.Increment(ref received));
         try
         {
             await session.StartAsync();
-            var result = await session.StopAsync(TimeSpan.FromMilliseconds(200));
+            var result = await session.StopAsync(TimeSpan.FromSeconds(1));
 
             Assert.Same(hung, Assert.Single(result.TimedOut));
             hung.Emit(); // the abandoned provider's thread keeps producing
@@ -49,7 +51,7 @@ public class ProviderSessionTests
         }
         finally
         {
-            release.Set();
+            release.TrySetResult();
         }
     }
 
@@ -101,11 +103,11 @@ public class ProviderSessionTests
 
     private sealed class FakeProvider : IProvider, IDisposable
     {
-        private readonly Action? _stop;
+        private readonly Func<Task>? _stop;
         private readonly Action? _dispose;
         private EventHandler<ActivityEvent>? _handlers;
 
-        public FakeProvider(string name, Action? stop = null, Action? dispose = null)
+        public FakeProvider(string name, Func<Task>? stop = null, Action? dispose = null)
         {
             Name = name;
             _stop = stop;
@@ -128,11 +130,11 @@ public class ProviderSessionTests
 
         public Task StartAsync(CancellationToken cancellationToken = default) { Started = true; return Task.CompletedTask; }
 
-        public Task StopAsync(CancellationToken cancellationToken = default)
+        public async Task StopAsync(CancellationToken cancellationToken = default)
         {
-            _stop?.Invoke();
+            if (_stop != null)
+                await _stop();
             Stopped = true;
-            return Task.CompletedTask;
         }
 
         public void Dispose()

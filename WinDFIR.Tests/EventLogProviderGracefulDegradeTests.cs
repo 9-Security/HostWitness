@@ -79,7 +79,7 @@ public class EventLogProviderGracefulDegradeTests
         try
         {
             await provider.StartAsync();
-            await Task.Delay(800);
+            await WaitUntilAsync(() => seen.Contains("Application"));
             await provider.StopAsync();
         }
         finally
@@ -116,7 +116,7 @@ public class EventLogProviderGracefulDegradeTests
         try
         {
             await provider.StartAsync();
-            await Task.Delay(800);
+            await WaitUntilAsync(() => order.Contains(LogSysmonOperationalLegacy));
             await provider.StopAsync();
         }
         finally
@@ -129,5 +129,16 @@ public class EventLogProviderGracefulDegradeTests
         var j = Array.IndexOf(names, LogSysmonOperationalLegacy);
         Assert.True(i >= 0, "Expected primary Sysmon channel to be attempted.");
         Assert.True(j > i, "Expected legacy Sysmon channel attempt after primary failure.");
+    }
+
+    /// <summary>
+    /// Waits for the provider's background loop to reach a channel instead of a fixed delay, which a busy
+    /// parallel test run can outlast. On timeout it returns, and the caller's assertions report what was missed.
+    /// </summary>
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 15000)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && watch.ElapsedMilliseconds < timeoutMs)
+            await Task.Delay(25);
     }
 }
