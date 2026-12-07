@@ -88,8 +88,8 @@ public sealed class HttpArtifactSinkTests : IDisposable
         var manifestSha = await Sha256Hex(manifestPath);
         await using (var fs = File.OpenRead(manifestPath))
         {
-            var stored = await service.ReceiveFileAsync(collectionId, "manifest.json", manifestSha, fs);
-            Assert.True(stored);
+            var stored = await service.ReceiveFileAsync(collectionId, "manifest.json", manifestSha, fs, fs.Length);
+            Assert.Equal(IntakeReceiveStatus.Stored, stored);
         }
 
         using var http = NewInProcessClient(service);
@@ -126,7 +126,7 @@ public sealed class HttpArtifactSinkTests : IDisposable
         var repoRoot = Path.Combine(_workDir, "repo");
         var service = new BundleIntakeService(repoRoot);
         using var http = NewInProcessClient(service, expectedToken: "s3cret");
-        var sink = new HttpArtifactSink(http, "http://intake.test/", authToken: "s3cret");
+        var sink = new HttpArtifactSink(http, "http://intake.test/", authToken: "s3cret", allowPlaintextToken: true);
 
         var result = await sink.PublishBundleAsync(bundle);
 
@@ -143,7 +143,7 @@ public sealed class HttpArtifactSinkTests : IDisposable
         var repoRoot = Path.Combine(_workDir, "repo");
         var service = new BundleIntakeService(repoRoot);
         using var http = NewInProcessClient(service, expectedToken: "s3cret");
-        var sink = new HttpArtifactSink(http, "http://intake.test/", authToken: presentedToken);
+        var sink = new HttpArtifactSink(http, "http://intake.test/", authToken: presentedToken, allowPlaintextToken: true);
 
         var result = await sink.PublishBundleAsync(bundle);
 
@@ -174,14 +174,17 @@ public sealed class HttpArtifactSinkTests : IDisposable
         var bytes = Encoding.UTF8.GetBytes("payload");
         var goodSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
 
-        await using (var ms = new MemoryStream(bytes))
-            Assert.False(await service.ReceiveFileAsync("id", @"..\..\evil.txt", goodSha, ms));
+        var id = Guid.NewGuid().ToString("D");
+        var wrongSha = new string('0', 64);
 
         await using (var ms = new MemoryStream(bytes))
-            Assert.False(await service.ReceiveFileAsync("id", "ok.txt", "deadbeef", ms)); // wrong hash
+            Assert.Equal(IntakeReceiveStatus.InvalidRequest, await service.ReceiveFileAsync(id, @"..\..\evil.txt", goodSha, ms, ms.Length));
 
         await using (var ms = new MemoryStream(bytes))
-            Assert.True(await service.ReceiveFileAsync("id", "raw/ok.txt", goodSha, ms));
+            Assert.Equal(IntakeReceiveStatus.HashMismatch, await service.ReceiveFileAsync(id, "ok.txt", wrongSha, ms, ms.Length));
+
+        await using (var ms = new MemoryStream(bytes))
+            Assert.Equal(IntakeReceiveStatus.Stored, await service.ReceiveFileAsync(id, "raw/ok.txt", goodSha, ms, ms.Length));
     }
 
     [Fact]
@@ -205,11 +208,14 @@ public sealed class HttpArtifactSinkTests : IDisposable
         var service = new BundleIntakeService(repoRoot);
         var bytes = Encoding.UTF8.GetBytes("payload");
 
+        var id = Guid.NewGuid().ToString("D");
+
         await using (var ms = new MemoryStream(bytes))
-            Assert.False(await service.ReceiveFileAsync("id", "raw/x.bin", "deadbeef", ms));
+            Assert.Equal(IntakeReceiveStatus.HashMismatch,
+                await service.ReceiveFileAsync(id, "raw/x.bin", new string('0', 64), ms, ms.Length));
 
         // Nothing landed in the per-collection staging dir...
-        var stagingDir = Path.Combine(repoRoot, ".intake", "id");
+        var stagingDir = Path.Combine(repoRoot, ".intake", id);
         Assert.True(!Directory.Exists(stagingDir)
             || !Directory.EnumerateFiles(stagingDir, "*", SearchOption.AllDirectories).Any());
         // ...and the scratch temp was cleaned up.
@@ -228,7 +234,7 @@ public sealed class HttpArtifactSinkTests : IDisposable
         // Stage only the manifest (no timeline.json / hashes.txt) — the integrity gate must reject it.
         var manifestPath = Path.Combine(bundle, "manifest.json");
         await using (var fs = File.OpenRead(manifestPath))
-            await service.ReceiveFileAsync(collectionId, "manifest.json", await Sha256Hex(manifestPath), fs);
+            await service.ReceiveFileAsync(collectionId, "manifest.json", await Sha256Hex(manifestPath), fs, fs.Length);
 
         var result = await service.CompleteAsync(collectionId);
 
@@ -244,7 +250,7 @@ public sealed class HttpArtifactSinkTests : IDisposable
         var repoRoot = Path.Combine(_workDir, "repo");
         var service = new BundleIntakeService(repoRoot);
 
-        var prefix = $"http://localhost:{GetFreePort()}/";
+        var prefix = $"http://127.0.0.1:{GetFreePort()}/";
         HttpListenerBundleIntakeServer server;
         try
         {
@@ -263,7 +269,9 @@ public sealed class HttpArtifactSinkTests : IDisposable
             var result = await sink.PublishBundleAsync(bundle);
 
             Assert.Equal(BundlePublishStatus.Published, result.Status);
-            var verify = await SnapshotIntegrityVerifier.VerifyFolderAsync(result.DestinationPath!);
+            // The intake reports where it stored the bundle relative to the repository, never its own absolute path.
+            Assert.False(Path.IsPathRooted(result.DestinationPath));
+            var verify = await SnapshotIntegrityVerifier.VerifyFolderAsync(Path.Combine(repoRoot, result.DestinationPath!));
             Assert.Equal(SnapshotIntegrityStatus.Verified, verify.Status);
         }
     }
@@ -276,11 +284,11 @@ public sealed class HttpArtifactSinkTests : IDisposable
         var repoRoot = Path.Combine(_workDir, "repo");
         var service = new BundleIntakeService(repoRoot);
 
-        var prefix = $"http://localhost:{GetFreePort()}/";
+        var prefix = $"http://127.0.0.1:{GetFreePort()}/";
         HttpListenerBundleIntakeServer server;
         try
         {
-            server = new HttpListenerBundleIntakeServer(service, prefix, authToken: "s3cret");
+            server = new HttpListenerBundleIntakeServer(service, prefix, new IntakeServerOptions { AuthToken = SocketToken });
             server.Start();
         }
         catch (HttpListenerException)
@@ -291,19 +299,21 @@ public sealed class HttpArtifactSinkTests : IDisposable
         using (server)
         using (var http = new HttpClient())
         {
-            var wrong = await new HttpArtifactSink(http, prefix, authToken: "nope").PublishBundleAsync(bundle);
+            var wrong = await new HttpArtifactSink(http, prefix, authToken: "nope-" + SocketToken).PublishBundleAsync(bundle);
             Assert.Equal(BundlePublishStatus.Failed, wrong.Status);
             Assert.False(Directory.Exists(Path.Combine(repoRoot, Environment.MachineName, collectionId)));
 
-            var right = await new HttpArtifactSink(http, prefix, authToken: "s3cret").PublishBundleAsync(bundle);
+            var right = await new HttpArtifactSink(http, prefix, authToken: SocketToken).PublishBundleAsync(bundle);
             Assert.Equal(BundlePublishStatus.Published, right.Status);
         }
     }
 
     // --- helpers ---
 
+    private const string SocketToken = "test-token-0123456789abcdefghijklmnopqrstuvwxyz";
+
     private static HttpClient NewInProcessClient(BundleIntakeService service, string? expectedToken = null) =>
-        new(new InProcessIntakeHandler(service, expectedToken)) { BaseAddress = new Uri("http://intake.test/") };
+        new(InProcessIntakeHandler.For(service, expectedToken)) { BaseAddress = new Uri("http://intake.test/") };
 
     private static int GetFreePort()
     {
@@ -378,87 +388,6 @@ public sealed class HttpArtifactSinkTests : IDisposable
             }
 
             return Task.FromResult(response);
-        }
-    }
-
-    /// <summary>
-    /// Routes HttpClient requests straight to a <see cref="BundleIntakeService"/> in-process, mirroring the
-    /// <see cref="HttpListenerBundleIntakeServer"/> routing without opening a socket. Keeps the client tests
-    /// deterministic and independent of URL-ACL / admin requirements.
-    /// </summary>
-    private sealed class InProcessIntakeHandler : HttpMessageHandler
-    {
-        private readonly BundleIntakeService _service;
-        private readonly string? _expectedToken;
-
-        public InProcessIntakeHandler(BundleIntakeService service, string? expectedToken = null)
-        {
-            _service = service;
-            _expectedToken = expectedToken;
-        }
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            request.Headers.TryGetValues(IntakeAuth.HeaderName, out var authValues);
-            var authHeader = authValues is null ? null : string.Join(",", authValues);
-            if (!IntakeAuth.IsAuthorized(authHeader, _expectedToken))
-                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
-
-            var segments = request.RequestUri!.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-            if (segments.Length < 3 || segments[0] != "bundles")
-                return new HttpResponseMessage(HttpStatusCode.NotFound);
-
-            var id = Uri.UnescapeDataString(segments[1]);
-            var action = segments[2].ToLowerInvariant();
-
-            if (action == "status" && request.Method == HttpMethod.Get)
-            {
-                var status = await _service.GetStatusAsync(id, cancellationToken);
-                return Json(status);
-            }
-
-            if (action == "files" && request.Method == HttpMethod.Put)
-            {
-                var rel = ParseQueryValue(request.RequestUri.Query, "path");
-                request.Content!.Headers.TryGetValues(HttpIntakeContract.Sha256Header, out var shaValues);
-                var sha = shaValues is null ? null : string.Join("", shaValues);
-                if (string.IsNullOrEmpty(rel) || string.IsNullOrEmpty(sha))
-                    return new HttpResponseMessage(HttpStatusCode.BadRequest);
-
-                await using var stream = await request.Content.ReadAsStreamAsync(cancellationToken);
-                var ok = await _service.ReceiveFileAsync(id, rel, sha, stream, cancellationToken);
-                return new HttpResponseMessage(ok ? HttpStatusCode.OK : HttpStatusCode.BadRequest);
-            }
-
-            if (action == "complete" && request.Method == HttpMethod.Post)
-            {
-                var result = await _service.CompleteAsync(id, cancellationToken);
-                return Json(result);
-            }
-
-            return new HttpResponseMessage(HttpStatusCode.NotFound);
-        }
-
-        private static string? ParseQueryValue(string query, string key)
-        {
-            foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var eq = pair.IndexOf('=');
-                if (eq < 0)
-                    continue;
-                if (Uri.UnescapeDataString(pair[..eq]) == key)
-                    return Uri.UnescapeDataString(pair[(eq + 1)..]);
-            }
-            return null;
-        }
-
-        private static HttpResponseMessage Json<T>(T payload)
-        {
-            var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(payload, HttpIntakeContract.Json);
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(bytes) { Headers = { ContentType = new("application/json") } }
-            };
         }
     }
 }

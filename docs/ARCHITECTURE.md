@@ -214,13 +214,14 @@ Bundles from many hosts can be gathered into one repository laid out as `<repo>/
 |---|---|
 | `IArtifactSink` | `PublishBundleAsync(bundleDir)` → `BundlePublishResult` (`Published`, `AlreadyPresent`, `Failed`); failures are results, not exceptions |
 | `FileSystemArtifactSink` | Local, UNC or mounted-bucket target. Verifies the source bundle, stages into `.partial`, copies only missing or changed files, verifies the copy, then renames atomically |
-| `HttpArtifactSink` | Uploads to an intake server (contract in `HttpIntakeContract`) with an optional bearer token |
-| `BundleIntakeService` | Transport-agnostic server side: stages received files per collection, then finalizes through `FileSystemArtifactSink` so HTTP and file publishes share one integrity gate |
-| `HttpListenerBundleIntakeServer` | Thin HTTP front for the intake service; `IntakeAuth` does constant-time token comparison |
+| `HttpArtifactSink` | Uploads to an intake server (contract in `HttpIntakeContract`) with an optional bearer token; retries 429/503 after `Retry-After`, gives each request a size-based time limit, and reports the intake's reason for a refusal |
+| `BundleIntakeService` | Transport-agnostic server side: stages received files per collection (GUID ids, plain relative paths only), enforces `IntakeLimits` (file, collection and file-count size, open collections, free disk), expires idle staging, then finalizes through `FileSystemArtifactSink` so HTTP and file publishes share one integrity gate |
+| `IntakeRequestRouter` | The intake's request pipeline, shared by the HTTP front and in-process tests: concurrency limit, `IntakeRateLimiter` (per-address rate and authentication lockout), `IntakeAuth` (constant-time token comparison), routing, and one `IntakeAuditLog` JSON line per request |
+| `HttpListenerBundleIntakeServer` | HTTP.sys front: refuses unsafe `IntakeServerOptions` (no token, or plaintext on a reachable prefix), sets HTTP.sys timeouts, runs the staging sweep. Hosted by `HostWitness.Agent.exe intake` |
 | `ArtifactSinkFactory` | Picks the sink from the target (`http(s)://` → HTTP, anything else → filesystem) |
 | `BundleLayout`, `KeyedAsyncLock` | Bundle discovery (newest `snapshot_*`), path sanitizing (reserved device names), and reference-counted per-collection locking |
 
-Publishing is integrity-gated, idempotent on `collectionId`, and resumable. The intake server has no built-in TLS or upload limits; deployment guidance is in `docs/CaseRepositoryIntake說明.md`.
+Publishing is integrity-gated, idempotent on `collectionId`, and resumable. TLS is a certificate bound to the port with `netsh http add sslcert`; deployment, limits and the audit log are described in `docs/CaseRepositoryIntake說明.md`.
 
 ---
 

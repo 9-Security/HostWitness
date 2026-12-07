@@ -27,8 +27,10 @@ powershell -ExecutionPolicy Bypass -File publish-agent.ps1 -OutDir "C:\Deploy\Ag
 ```text
 HostWitness.Agent.exe [輸出目錄] [採集秒數] [--etw] [--providers=名稱1,名稱2,...]
                       [--evtx=檔案,...] [--srum=檔案,...] [--bits=檔案,...] [--wmi=檔案,...]
-                      [--offline-timeout=秒數] [--repo=路徑或URL] [--repo-token=金鑰] [--sigma[=規則資料夾,...]]
+                      [--offline-timeout=秒數] [--repo=路徑或URL] [--repo-token-file=檔案 | --repo-token=金鑰] [--repo-allow-plaintext]
+                      [--sigma[=規則資料夾,...]]
 HostWitness.Agent.exe --sigma-check=規則資料夾
+HostWitness.Agent.exe intake --repo=資料夾 --prefix=URL [--token-file=檔案] [...]
 ```
 
 - **輸出目錄**：Snapshot 匯出之路徑；若省略則使用目前目錄下 `AgentOutput`。
@@ -46,7 +48,10 @@ HostWitness.Agent.exe --sigma-check=規則資料夾
   - **其他警告**：provider 的採集警告寫入 manifest `collectionWarnings` 並印到 stderr（最多保留 500 則、每則 500 字，其餘只計數；Collection Trust 顯示黃燈）；事件 index 滿了而被淘汰的筆數寫入 `indexEvictedEvents`（> 0 時紅燈，請調高 `settings.json` 的 `Index.MaxEvents`，`0` = 不限）。
   - **避免失敗**：系統正在使用的檔（`winevt\Logs`、live `SRUDB.dat`／`qmgr.db`／`OBJECTS.DATA`）請先以 VSS、KAPE 或 `wevtutil epl` 複製；SRUM 與 BITS 分開兩次執行；大量 evtx 可加 `--offline-timeout=0` 並調高 `Index.MaxEvents`，或收回分析機再解析。
 - **--repo=...**：採集完成後將已驗證的 bundle 發布到中央 case repository；可為檔案系統路徑（本機 / UNC / 掛載）或 `http(s)://` intake 伺服器 URL。
-- **--repo-token=...**：HTTP intake 需認證時的 bearer token（shared secret）。
+- **--repo-token-file=檔案**：HTTP intake 的 bearer token，從檔案讀取（建議）。未指定 token 且 `--repo` 為 http(s) 時，改用環境變數 `HOSTWITNESS_INTAKE_TOKEN`。
+- **--repo-token=...**：直接在命令列給 token；可用，但其他使用者可在程序清單看到，建議改用 `--repo-token-file`。
+- **--repo-allow-plaintext**：允許以 `http://` 把 token 送到本機以外的 intake（預設拒絕並以結束代碼 `3` 回報；請優先改用 `https://`）。
+- **intake 子命令**：`HostWitness.Agent.exe intake ...` 不採集，而是在彙整主機上執行 HTTP intake 伺服器，接收其他主機以 `--repo=https://…` 發佈的 bundle。參數、啟動安全檢查與上限見 [CaseRepositoryIntake說明.md](CaseRepositoryIntake說明.md)。
 - **--sigma**：採集結束後以內建 SigmaHQ 規則（2,088 條）比對事件記錄，命中以 `Category=Detection` 事件寫入 Snapshot，掃描摘要記於 manifest 的 `sigmaScan`。**--sigma=資料夾,...** 另外載入自訂規則（遞迴讀 `*.yml`/`*.yaml`；與內建同 `id` 者取代內建）。規則在採集**前**載入，資料夾有問題會先列出。同時執行內建關聯獵捕（下載後執行、持久化後執行，見 LIMITATIONS §27a／§27b），命中同樣寫入 Snapshot，摘要記於 manifest 的 `correlationHunts`。
 - **--sigma-check=資料夾**：只驗證規則資料夾、不採集；每個無法載入的檔案輸出一行 `SKIP<TAB>路徑<TAB>原因`。限制與不支援的語法見 [LIMITATIONS §27](LIMITATIONS.md)。
 

@@ -96,18 +96,24 @@ internal static class BundleLayout
         // A Windows reserved device name (CON, NUL, COM1...) is illegal as a path segment even with an
         // extension, and would make Directory.Create/Move throw — wedging that host/collection. A hostile or
         // unlucky manifest value could land on one, so neutralize it with a prefix.
-        var baseName = cleaned.Split('.', 2)[0];
-        if (ReservedDeviceNames.Contains(baseName))
+        if (IsReservedDeviceName(cleaned))
             return "_" + cleaned;
 
         return cleaned;
     }
 
+    /// <summary>True if <paramref name="segment"/> is a Windows device name (CON, NUL, COM1...), with or without an extension.</summary>
+    public static bool IsReservedDeviceName(string segment) =>
+        ReservedDeviceNames.Contains(segment.Split('.', 2)[0].TrimEnd());
+
     private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CONIN$", "CONOUT$",
+        // Windows also treats the superscript digits as device numbers.
+        "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"
     };
 
     /// <summary>True if <paramref name="path"/> resolves to a location inside <paramref name="directory"/>.</summary>

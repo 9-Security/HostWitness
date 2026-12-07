@@ -25,7 +25,10 @@ namespace WinDFIR.Agent;
 /// Optionally pass --repo=&lt;target&gt; to publish the finished bundle into a central case repository so
 /// collections from many investigated hosts gather in one place. The target is either a filesystem path
 /// (shared folder / mounted bucket) or an http(s):// URL of an evidence-intake server. For an HTTP intake
-/// that requires authentication, pass --repo-token=&lt;shared-secret&gt; (sent as a bearer token).
+/// that requires authentication, pass --repo-token-file=&lt;file&gt; (or set HOSTWITNESS_INTAKE_TOKEN; --repo-token=&lt;secret&gt;
+/// also works but is visible in the process list); the token is sent as a bearer token.
+///
+/// <c>HostWitness.Agent.exe intake ...</c> instead runs the HTTP evidence intake itself (see <see cref="IntakeCommand"/>).
 ///
 /// Pass --sigma to scan collected event-log events with the built-in SigmaHQ rules (matches become
 /// Detection events in the snapshot), or --sigma=&lt;dir&gt;[,&lt;dir&gt;] to add rule folders. --sigma-check=&lt;dir&gt;
@@ -51,6 +54,9 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length > 0 && args[0].Equals("intake", StringComparison.OrdinalIgnoreCase))
+            return await IntakeCommand.RunAsync(args[1..]);
+
         try
         {
         var options = ParseArgs(args);
@@ -263,7 +269,7 @@ internal static class Program
         if (!string.IsNullOrEmpty(repoPath))
         {
             var publish = await CaseRepositoryPublisher.PublishAsync(
-                repoPath, repoToken, bundlePath,
+                repoPath, repoToken, bundlePath, options.RepoAllowPlaintext,
                 onPublishing: destination => Console.WriteLine($"Publishing bundle to {destination}..."));
             if (!publish.Succeeded)
             {
@@ -313,6 +319,7 @@ internal static class Program
         public List<string> WmiFiles { get; } = new();
         public string? RepoPath { get; set; }
         public string? RepoToken { get; set; }
+        public bool RepoAllowPlaintext { get; set; }
         public bool SigmaEnabled { get; set; }
         public List<string> SigmaFolders { get; } = new();
         public string? SigmaCheckFolder { get; set; }
@@ -473,6 +480,21 @@ internal static class Program
                     options.RepoToken = value;
                 continue;
             }
+            if (arg.Equals("--repo-allow-plaintext", StringComparison.OrdinalIgnoreCase))
+            {
+                options.RepoAllowPlaintext = true;
+                continue;
+            }
+            if (arg.StartsWith("--repo-token-file=", StringComparison.OrdinalIgnoreCase))
+            {
+                // Preferred over --repo-token: a token in a file is not visible in the process list.
+                var file = arg.Substring("--repo-token-file=".Length).Trim().Trim('"');
+                var value = File.ReadAllText(file).Trim();
+                if (value.Length == 0)
+                    throw new ArgumentException($"The token file '{file}' is empty.");
+                options.RepoToken = value;
+                continue;
+            }
             if (arg.StartsWith("--offline-timeout=", StringComparison.OrdinalIgnoreCase))
             {
                 if (!int.TryParse(arg.Substring("--offline-timeout=".Length), out var timeout) || timeout < 0 || timeout > MaxOfflineTimeoutSeconds)
@@ -499,6 +521,13 @@ internal static class Program
                 continue;
             }
             positional.Add(arg);
+        }
+
+        if (options.RepoToken is null && options.RepoPath is not null && ArtifactSinkFactory.IsHttpTarget(options.RepoPath))
+        {
+            var fromEnvironment = Environment.GetEnvironmentVariable(IntakeCommand.TokenEnvironmentVariable)?.Trim();
+            if (!string.IsNullOrEmpty(fromEnvironment))
+                options.RepoToken = fromEnvironment;
         }
 
         if (positional.Count > 0)

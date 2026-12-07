@@ -27,11 +27,13 @@ public static class CaseRepositoryPublisher
     /// <param name="target">Repository: an http(s):// intake URL or a filesystem path.</param>
     /// <param name="token">Intake bearer token (HTTP only).</param>
     /// <param name="bundleFolder">The bundle, or a parent holding a single <c>snapshot_*</c> child.</param>
+    /// <param name="allowPlaintextToken">Allow sending the token over http:// to another machine.</param>
     /// <param name="onPublishing">Told where the bundle is going, once the target is understood.</param>
     public static async Task<Outcome> PublishAsync(
         string target,
         string? token,
         string bundleFolder,
+        bool allowPlaintextToken = false,
         Action<string>? onPublishing = null,
         IProgress<BundlePublishProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -39,7 +41,7 @@ public static class CaseRepositoryPublisher
         HttpClient? httpClient = null;
         try
         {
-            var sink = ArtifactSinkFactory.Create(target, token, out httpClient);
+            var sink = ArtifactSinkFactory.Create(target, token, out httpClient, allowPlaintextToken);
             onPublishing?.Invoke(Clean(sink.Describe()));
             var result = await sink.PublishBundleAsync(bundleFolder, progress, cancellationToken).ConfigureAwait(false);
             return FromResult(result);

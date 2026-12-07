@@ -341,12 +341,24 @@ public partial class MainWindow
         if (dialog.ShowDialog() != true)
             return;
 
+        // The intake token is a credential: sending it over plain http:// to another machine needs explicit consent.
+        var allowPlaintext = false;
+        if (ArtifactSinkFactory.SendsTokenInPlaintext(dialog.RepositoryTarget, dialog.Token))
+        {
+            allowPlaintext = MessageBox.Show(
+                "The repository URL uses plain http://, so the intake token and the evidence would be sent unencrypted.\n\n" +
+                "Use an https:// intake URL unless this network is fully trusted. Send unencrypted anyway?",
+                "Publish Snapshot", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (!allowPlaintext)
+                return;
+        }
+
         _isLongOpRunning = true;
         try
         {
             Mouse.OverrideCursor = Cursors.Wait;
             var publish = await Task.Run(() =>
-                CaseRepositoryPublisher.PublishAsync(dialog.RepositoryTarget, dialog.Token, dialog.BundleFolder)).ConfigureAwait(true);
+                CaseRepositoryPublisher.PublishAsync(dialog.RepositoryTarget, dialog.Token, dialog.BundleFolder, allowPlaintext)).ConfigureAwait(true);
             Mouse.OverrideCursor = null;
 
             if (publish.Succeeded)

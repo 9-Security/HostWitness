@@ -13,7 +13,7 @@
 | §5 P/Invoke | ✅ `SafeRegistryHandle`、無 `DangerousGetHandle`，註解與文件連結已補 |
 | §6 `MainWindow.xaml.cs` 過大 | ✅ **主要部分已完成**：依功能拆成 partial 檔；provider 生命週期、manifest、匯出 preflight、snapshot 開啟、publish 已抽成有測試的共用服務（剩餘顯示邏輯見 §6） |
 | §7 匯出格式版本治理 | ✅ SQLite 唯讀開啟並拒絕較新版本；snapshot `snapshotFormat` 已強制檢查（2026-12-05） |
-| §8 Case repository intake | ❌ **新增**：無內建 TLS、上傳大小／速率限制 |
+| §8 Case repository intake | ✅ **已強化**（2026-12-07）：上傳與儲存上限、速率限制與認證封鎖、啟動安全檢查、稽核記錄、`Agent intake` 子命令；剩餘：無 repository 總容量上限、token 不綁定主機、單一行程計量 |
 | §9 ESE page size 行程全域限制 | ❌ **新增**：同一行程無法開啟不同 page size 的 ESE 資料庫 |
 | §10 Obsolete API | ⏸ 保留相容，待移除 |
 | §11 Agent 離線 `--evtx` 受採集計時器截斷 | ✅ 已修正（2026-12-05）：離線檔解析到底、不受 20,000 筆上限、採集前檢查、逐檔結果記入 manifest 與 trust |
@@ -35,8 +35,7 @@
 
 ### 優先 2 — Intake 伺服器 hardening（§8）
 
-- **理由**：屬安全面；目前靠文件要求「僅在可信 LAN 或 TLS 反向代理後執行」。
-- **建議處理方式**：加入可設定的單檔／總量上傳上限與請求速率限制；評估內建 HTTPS 綁定或於未設定 TLS 時啟動警告。變更須走 security review。
+- **狀態（2026-12-07）**：✅ 已完成並經 security review（見 §8）；剩餘項目見 §8「仍未處理」。
 
 ### 優先 3 — Index 完整持久化（§3）
 
@@ -191,9 +190,14 @@
 
 ## 8. Case repository intake 伺服器（新增）
 
-**現狀**：`HttpListenerBundleIntakeServer` 為最小化的 operator 自行執行服務：bearer token 以常數時間比對（`IntakeAuth`），但**無內建 TLS**（未經反向代理時 token 以明文傳輸）、**無上傳大小／速率限制**。目前由 `docs\CaseRepositoryIntake說明.md` 要求部署在可信 LAN 或 TLS 反向代理之後。另外，兩個**不同行程**同時發布**同一** `collectionId` 到共享檔案系統時沒有跨行程鎖（`KeyedAsyncLock` 僅限行程內；因 `collectionId` 為 GUID，實務上幾乎不會發生）。
+**現狀（2026-12-07 強化後）**：`HostWitness.Agent.exe intake` 執行 intake 伺服器。`IntakeServerOptions` 在不安全設定時拒絕啟動（沒有 token、可從外部連線的 `http://`；`localhost` 視為可從外部連線，因 HTTP.sys 以 Host 標頭比對）。`IntakeRequestRouter` 負責並行上限、`IntakeRateLimiter`（每位址速率與認證失敗封鎖）、finalize 並行上限與 `IntakeAuditLog`。`BundleIntakeService` 執行 `IntakeLimits`（單檔、單一採集總量與檔案數、進行中採集數含每位址上限、磁碟保留量、最低上傳速率、路徑規則、暫存過期），finalize 前檢查 manifest 的 `collectionId` 與磁碟空間。client 拒絕以明文把 token 送到其他主機、遇 429／503 依 `Retry-After` 重試、逾時依大小計算。TLS 仍以 `netsh http add sslcert` 綁定（無程式內憑證管理）。
 
-**建議**：見「中長期排程」優先 2。
+**仍未處理**：
+- repository 總容量沒有上限（已發布的 bundle 不計入任何限額），需監控磁碟。
+- token 為整個 intake 共用，不綁定 hostname；持有 token 者可宣稱任何主機名。
+- 計量在記憶體中：一個 repository 只能由一個 intake 行程負責。
+- 兩個**不同行程**同時發布**同一** `collectionId` 到共享檔案系統時沒有跨行程鎖（`KeyedAsyncLock` 僅限行程內；因 `collectionId` 為 GUID，實務上幾乎不會發生）。
+- 速率限制與封鎖以 TCP 對端位址計算，NAT／代理後方的主機共用額度。
 
 **參考**：`ARCHITECTURE.md` §9；`docs\RELEASE_NOTES_1.3.0.md`「Honest bounds」。
 

@@ -1,39 +1,91 @@
 using System.Net;
-using System.Text;
 using System.Text.Json;
 
 namespace WinDFIR.Core.Repository;
 
 /// <summary>
-/// A minimal, dependency-free HTTP front for <see cref="BundleIntakeService"/> built on <see cref="HttpListener"/>.
+/// A dependency-free HTTP front for <see cref="BundleIntakeService"/> built on <see cref="HttpListener"/> (HTTP.sys).
 /// It hosts the <see cref="HttpIntakeContract"/> endpoints so a <see cref="HttpArtifactSink"/> on an investigated
-/// host can deliver its bundle to a central case repository. Intended for a small, operator-run intake host.
-///
-/// Pass an https:// prefix to serve over TLS (the certificate is bound to the port out-of-band via
-/// "netsh http add sslcert"; no code change). Without TLS the bearer token travels in plaintext, so use a
-/// reverse proxy or a trusted LAN. Full deployment steps (URL ACL, sslcert, auth): docs/CaseRepositoryIntake說明.md.
+/// host can deliver its bundle to a central case repository; <c>HostWitness.Agent.exe intake</c> runs it.
+/// <para>
+/// Protection (see <see cref="IntakeServerOptions"/>): the constructor refuses an unsafe configuration (no token,
+/// or plain http:// on a prefix other machines can reach, unless explicitly allowed); HTTP.sys timeouts bound
+/// slow clients; <see cref="IntakeRequestRouter"/> applies the concurrency limit, per-address rate limit and
+/// authentication lockout and audits every request; <see cref="BundleIntakeService"/> enforces the storage
+/// limits; expired staging is swept periodically.
+/// </para>
+/// An https:// prefix serves TLS with a certificate bound to the port out-of-band ("netsh http add sslcert").
+/// Deployment steps: docs/CaseRepositoryIntake說明.md.
 /// </summary>
 public sealed class HttpListenerBundleIntakeServer : IDisposable
 {
     private readonly HttpListener _listener = new();
     private readonly BundleIntakeService _service;
-    private readonly string? _authToken;
+    private readonly IntakeServerOptions _options;
+    private readonly IntakeAuditLog? _audit;
+    private readonly string _basePath;
     private readonly CancellationTokenSource _cts = new();
     private Task? _acceptLoop;
+    private Task? _sweepLoop;
 
-    /// <param name="authToken">Shared secret required on every request; null/empty disables auth (trusted-LAN mode).</param>
-    public HttpListenerBundleIntakeServer(BundleIntakeService service, string urlPrefix, string? authToken = null)
+    /// <exception cref="InvalidOperationException">The options are unsafe or invalid for <paramref name="urlPrefix"/>.</exception>
+    public HttpListenerBundleIntakeServer(BundleIntakeService service, string urlPrefix, IntakeServerOptions? options = null)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
         ArgumentException.ThrowIfNullOrWhiteSpace(urlPrefix);
-        _authToken = authToken;
-        _listener.Prefixes.Add(urlPrefix.EndsWith('/') ? urlPrefix : urlPrefix + "/");
+        _options = options ?? new IntakeServerOptions();
+        var problems = _options.Validate(urlPrefix);
+        if (problems.Count > 0)
+            throw new InvalidOperationException(string.Join(" ", problems));
+
+        var prefix = urlPrefix.EndsWith('/') ? urlPrefix : urlPrefix + "/";
+        _listener.Prefixes.Add(prefix);
+        _basePath = PrefixPath(prefix);
+
+        _audit = _options.DisableAuditLog
+            ? null
+            : new IntakeAuditLog(_options.AuditLogPath ?? IntakeAuditLog.DefaultPath(service.IntakeWorkDirectory),
+                ex => RaiseBackgroundError(ex));
+        Router = new IntakeRequestRouter(service, _options, auditLog: _audit);
     }
+
+    /// <summary>The request pipeline; subscribe to <see cref="IntakeRequestRouter.RequestHandled"/> to observe requests.</summary>
+    public IntakeRequestRouter Router { get; }
+
+    /// <summary>Where requests are audited, or null when the audit log is disabled.</summary>
+    public string? AuditLogPath => _audit?.Path;
+
+    /// <summary>An error the server survived (accept failure, audit write failure, sweep failure).</summary>
+    public event Action<Exception>? BackgroundError;
+
+    /// <summary>Collections discarded by the staging sweep.</summary>
+    public event Action<IReadOnlyList<string>>? StagingExpired;
 
     public void Start()
     {
         _listener.Start();
+        try
+        {
+            ApplyTimeouts();
+        }
+        catch
+        {
+            _listener.Stop();
+            throw;
+        }
         _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        _sweepLoop = Task.Run(() => SweepLoopAsync(_cts.Token));
+    }
+
+    private void ApplyTimeouts()
+    {
+        // HTTP.sys enforces these per connection, so a client that sends headers or body too slowly (or opens
+        // connections and goes quiet) cannot hold the intake's connections and request slots indefinitely.
+        var timeouts = _listener.TimeoutManager;
+        timeouts.HeaderWait = _options.HeaderTimeout;
+        timeouts.IdleConnection = _options.IdleConnectionTimeout;
+        timeouts.EntityBody = _options.BodyTimeout;
+        timeouts.DrainEntityBody = _options.BodyTimeout;
     }
 
     private async Task AcceptLoopAsync(CancellationToken cancellationToken)
@@ -49,9 +101,12 @@ public sealed class HttpListenerBundleIntakeServer : IDisposable
             {
                 break; // listener stopped/disposed — normal shutdown
             }
-            catch
+            catch (Exception ex)
             {
-                break;
+                // A failed accept (e.g. a client that reset mid-handshake) must not end the intake.
+                RaiseBackgroundError(ex);
+                await Task.Delay(100, CancellationToken.None);
+                continue;
             }
 
             _ = Task.Run(() => HandleAsync(context, cancellationToken));
@@ -62,74 +117,115 @@ public sealed class HttpListenerBundleIntakeServer : IDisposable
     {
         try
         {
-            if (!IntakeAuth.IsAuthorized(context.Request.Headers[IntakeAuth.HeaderName], _authToken))
+            var request = context.Request;
+            var path = request.Url!.AbsolutePath;
+            if (path.StartsWith(_basePath, StringComparison.OrdinalIgnoreCase))
+                path = path[_basePath.Length..];
+
+            var response = await Router.HandleAsync(new IntakeRequest
             {
-                await WriteStatusAsync(context, HttpStatusCode.Unauthorized);
-                return;
-            }
+                Method = request.HttpMethod,
+                Path = path,
+                FilePath = request.QueryString["path"],
+                Authorization = request.Headers[IntakeAuth.HeaderName],
+                ContentSha256 = request.Headers[HttpIntakeContract.Sha256Header],
+                ContentLength = request.ContentLength64 >= 0 ? request.ContentLength64 : null,
+                Body = request.InputStream,
+                Client = request.RemoteEndPoint?.Address.ToString() ?? "unknown"
+            }, cancellationToken);
 
-            var segments = context.Request.Url!.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-            if (segments.Length < 3 || !segments[0].Equals("bundles", StringComparison.OrdinalIgnoreCase))
-            {
-                await WriteStatusAsync(context, HttpStatusCode.NotFound);
-                return;
-            }
-
-            var collectionId = Uri.UnescapeDataString(segments[1]);
-            var action = segments[2].ToLowerInvariant();
-            var method = context.Request.HttpMethod;
-
-            switch (action)
-            {
-                case "status" when method == HttpMethod.Get.Method:
-                    var status = await _service.GetStatusAsync(collectionId, cancellationToken);
-                    await WriteJsonAsync(context, HttpStatusCode.OK, status);
-                    return;
-
-                case "files" when method == HttpMethod.Put.Method:
-                    var relative = context.Request.QueryString["path"];
-                    var sha = context.Request.Headers[HttpIntakeContract.Sha256Header];
-                    if (string.IsNullOrEmpty(relative) || string.IsNullOrEmpty(sha))
-                    {
-                        await WriteStatusAsync(context, HttpStatusCode.BadRequest);
-                        return;
-                    }
-
-                    var stored = await _service.ReceiveFileAsync(collectionId, relative, sha, context.Request.InputStream, cancellationToken);
-                    await WriteStatusAsync(context, stored ? HttpStatusCode.OK : HttpStatusCode.BadRequest);
-                    return;
-
-                case "complete" when method == HttpMethod.Post.Method:
-                    var result = await _service.CompleteAsync(collectionId, cancellationToken);
-                    await WriteJsonAsync(context, HttpStatusCode.OK, result);
-                    return;
-
-                default:
-                    await WriteStatusAsync(context, HttpStatusCode.NotFound);
-                    return;
-            }
+            // A refused upload's body was not read; close the connection instead of draining it.
+            if (response.StatusCode != (int)HttpStatusCode.OK && request.HasEntityBody)
+                context.Response.KeepAlive = false;
+            await WriteAsync(context.Response, response);
         }
         catch
         {
-            try { await WriteStatusAsync(context, HttpStatusCode.InternalServerError); } catch { /* connection gone */ }
+            try
+            {
+                context.Response.StatusCode = (int)HttpStatusCode.InternalServerError;
+                context.Response.Close();
+            }
+            catch
+            {
+                // connection gone
+            }
         }
     }
 
-    private static async Task WriteJsonAsync<T>(HttpListenerContext context, HttpStatusCode statusCode, T payload)
+    private static async Task WriteAsync(HttpListenerResponse http, IntakeResponse response)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, HttpIntakeContract.Json);
-        context.Response.StatusCode = (int)statusCode;
-        context.Response.ContentType = "application/json";
-        context.Response.ContentLength64 = bytes.Length;
-        await context.Response.OutputStream.WriteAsync(bytes);
-        context.Response.Close();
+        http.StatusCode = response.StatusCode;
+        if (response.RetryAfter is { } retry)
+            http.Headers["Retry-After"] = Math.Max(1, (int)Math.Ceiling(retry.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        if (response.Body is not null)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(response.Body, response.Body.GetType(), HttpIntakeContract.Json);
+            http.ContentType = "application/json";
+            http.ContentLength64 = bytes.Length;
+            await http.OutputStream.WriteAsync(bytes);
+        }
+        http.Close();
     }
 
-    private static async Task WriteStatusAsync(HttpListenerContext context, HttpStatusCode statusCode)
+    private async Task SweepLoopAsync(CancellationToken cancellationToken)
     {
-        context.Response.StatusCode = (int)statusCode;
-        await context.Response.OutputStream.FlushAsync();
-        context.Response.Close();
+        using var timer = new PeriodicTimer(_options.StagingSweepInterval);
+        try
+        {
+            do
+            {
+                await SweepOnceAsync(cancellationToken);
+            }
+            while (await timer.WaitForNextTickAsync(cancellationToken));
+        }
+        catch (OperationCanceledException)
+        {
+            // shutdown
+        }
+    }
+
+    private async Task SweepOnceAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var removed = await _service.SweepExpiredStagingAsync(cancellationToken);
+            foreach (var id in removed)
+            {
+                _audit?.Write(new IntakeAuditEntry
+                {
+                    TimeUtc = DateTime.UtcNow, Client = "intake", Method = "-", Action = "expire", CollectionId = id,
+                    Detail = $"staged collection discarded after {_service.Limits.StagingExpiry.TotalDays:0.#} days without uploads"
+                });
+            }
+            if (removed.Count > 0)
+                StagingExpired?.Invoke(removed);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            RaiseBackgroundError(ex);
+        }
+    }
+
+    private void RaiseBackgroundError(Exception ex)
+    {
+        try
+        {
+            BackgroundError?.Invoke(ex);
+        }
+        catch
+        {
+            // an observer must not take the intake down
+        }
+    }
+
+    /// <summary>The path part of a listener prefix ("/" or "/intake/"), against which request paths are resolved.</summary>
+    private static string PrefixPath(string prefix)
+    {
+        var afterScheme = prefix.IndexOf("://", StringComparison.Ordinal) + 3;
+        var slash = prefix.IndexOf('/', afterScheme);
+        return slash < 0 ? "/" : prefix[slash..];
     }
 
     public void Dispose()
@@ -137,7 +233,7 @@ public sealed class HttpListenerBundleIntakeServer : IDisposable
         try { _cts.Cancel(); } catch { /* ignore */ }
         try { if (_listener.IsListening) _listener.Stop(); } catch { /* ignore */ }
         try { _listener.Close(); } catch { /* ignore */ }
-        try { _acceptLoop?.Wait(TimeSpan.FromSeconds(2)); } catch { /* ignore */ }
+        try { Task.WaitAll(new[] { _acceptLoop, _sweepLoop }.OfType<Task>().ToArray(), TimeSpan.FromSeconds(2)); } catch { /* ignore */ }
         _cts.Dispose();
     }
 }
