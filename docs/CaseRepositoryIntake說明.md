@@ -113,6 +113,7 @@ netsh http add sslcert ipport=0.0.0.0:8443 certhash=<憑證指紋40字元> appid
 ```
 
 - 憑證可用內部 CA 簽發，或自簽後讓受查主機信任。
+- 實驗環境可用 [`scripts/lab/`](../scripts/lab/README.md) 的兩支腳本一次完成自簽憑證、綁定、防火牆、token 與受查主機端的信任設定。
 - 綁定完成後，伺服器用 `https://…:8443/` prefix 即可（client 也自動走 TLS）。
 - 若在反向代理（nginx／IIS ARR）上終結 TLS、再以 http 轉發到本機的 intake，intake 用 `http://127.0.0.1:…/` 監聽即可，不需 `--allow-plaintext`（不要用 `localhost`，原因見 §2）。
 
