@@ -72,7 +72,7 @@ public class WmiPersistenceParserTests
 
     // --- Ground-truth validation against the real OBJECTS.DATA (gated) ---
 
-    private const string ObjectsData = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Windows\System32\wbem\Repository\OBJECTS.DATA";
+    private static readonly string ObjectsData = KapeSample.ExtractedPath(@"Windows\System32\wbem\Repository\OBJECTS.DATA");
 
     [Fact]
     public void Parse_RealRepository_RecoversScmDefaultSubscription_NotSchemaNoise()

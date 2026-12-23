@@ -16,7 +16,7 @@ namespace WinDFIR.Tests;
 /// </summary>
 public class PersistenceExecutionRealSampleTests
 {
-    private const string Root = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C";
+    private static readonly string Root = KapeSample.ExtractedRoot;
     private readonly ITestOutputHelper _output;
 
     public PersistenceExecutionRealSampleTests(ITestOutputHelper output) => _output = output;

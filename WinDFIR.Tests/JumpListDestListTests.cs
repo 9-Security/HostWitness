@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
 using OpenMcdf;
+using System.Globalization;
 using WinDFIR.Providers.Parsers;
+using WinDFIR.Tests.Validation;
 using Xunit;
 
 namespace WinDFIR.Tests;
@@ -16,9 +19,9 @@ public class JumpListDestListTests
     public void Parse_Version3Entry_DecodesStreamNameTimeAndPath()
     {
         var lastMod = new DateTime(2026, 3, 12, 2, 41, 14, DateTimeKind.Utc);
-        const string path = @"D:\cursor\KDFIR\KAPE";
+        const string path = @"C:\Cases\Evidence";
 
-        var entry = BuildV3Entry(entryNumber: 0xD3, hostname: "zen9ya0", filetime: lastMod.ToFileTimeUtc(), pinStatus: -1, path: path);
+        var entry = BuildV3Entry(entryNumber: 0xD3, hostname: "host01", filetime: lastMod.ToFileTimeUtc(), pinStatus: -1, path: path);
         var stream = BuildDestList(version: 3, entryCount: 1, entry);
 
         var parsed = JumpListDestListParser.Parse(stream);
@@ -26,7 +29,7 @@ public class JumpListDestListTests
         var e = Assert.Single(parsed);
         Assert.Equal(0xD3u, e.EntryId);
         Assert.Equal("d3", e.StreamName);          // lowercase hex, no padding -> CFB stream name
-        Assert.Equal("zen9ya0", e.Hostname);
+        Assert.Equal("host01", e.Hostname);
         Assert.Equal(lastMod, e.LastAccessTimeUtc);
         Assert.Equal(path, e.PathHint);
     }
@@ -54,43 +57,58 @@ public class JumpListDestListTests
         Assert.Equal(@"C:\a much longer path here\file.txt", parsed[1].PathHint);
     }
 
-    // --- Ground-truth validation against real samples (JLECmd-verified), gated on presence ---
+    // --- Ground-truth validation against real samples: expected values come from JLECmd's CSV, gated on presence ---
 
-    private const string RecentDir = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Users\Sharlotlot\AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations";
+    private static readonly string RecentDir = KapeSample.UserPath(@"AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations");
 
     [Fact]
-    public void Parse_RealCursorQuickAccess_MatchesJLECmd()
+    public void Parse_RealSingleEntryJumpList_MatchesJLECmd()
     {
-        var file = Path.Combine(RecentDir, "5f7b5f1e01b83767.automaticDestinations-ms");
-        if (!File.Exists(file))
+        const string appIdFile = "5f7b5f1e01b83767.automaticDestinations-ms";
+        var file = Path.Combine(RecentDir, appIdFile);
+        if (!File.Exists(file) || JLECmdRow(appIdFile, "1") is not { } truth)
             return;
 
         var entries = JumpListDestListParser.Parse(ReadDestList(file));
 
-        // JLECmd: single entry, EntryNumber 1, Hostname zen9ya0, Path C:\Program Files\cursor\Cursor.exe
         var e = Assert.Single(entries);
         Assert.Equal("1", e.StreamName);
-        Assert.Equal("zen9ya0", e.Hostname);
-        Assert.Equal(@"C:\Program Files\cursor\Cursor.exe", e.PathHint);
+        Assert.Equal(truth["Hostname"], e.Hostname);
+        Assert.Equal(truth["Path"], e.PathHint);
     }
 
     [Fact]
     public void Parse_RealExplorer_ResolvesEntryD3WithTimestamp()
     {
-        var file = Path.Combine(RecentDir, "f01b4d95cf55d32a.automaticDestinations-ms");
-        if (!File.Exists(file))
+        const string appIdFile = "f01b4d95cf55d32a.automaticDestinations-ms";
+        var file = Path.Combine(RecentDir, appIdFile);
+        if (!File.Exists(file) || JLECmdRow(appIdFile, "D3") is not { } truth)
             return;
 
         var entries = JumpListDestListParser.Parse(ReadDestList(file));
         Assert.NotEmpty(entries);
 
-        // JLECmd: entry D3 (211) -> Path D:\cursor\KDFIR\KAPE, LastModified 2026-03-12 02:41:14
         var d3 = entries.FirstOrDefault(x => x.StreamName == "d3");
         Assert.NotNull(d3);
         Assert.Equal(211u, d3!.EntryId);
-        Assert.Equal(@"D:\cursor\KDFIR\KAPE", d3.PathHint);
+        Assert.Equal(truth["Path"], d3.PathHint);
         Assert.NotNull(d3.LastAccessTimeUtc);
-        Assert.Equal(new DateTime(2026, 3, 12, 2, 41, 14, DateTimeKind.Utc), d3.LastAccessTimeUtc!.Value.Date.Add(new TimeSpan(2, 41, 14)));
+        var expected = DateTime.Parse(truth["LastModified"], CultureInfo.InvariantCulture,
+            DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+        Assert.True(Math.Abs((d3.LastAccessTimeUtc!.Value - expected).TotalSeconds) < 1,
+            $"ours {d3.LastAccessTimeUtc:O}, JLECmd {expected:O}");
+    }
+
+    /// <summary>JLECmd's row for one entry (hex entry number) of one Jump List file, or null without the sample.</summary>
+    private static Dictionary<string, string>? JLECmdRow(string appIdFile, string entryHex)
+    {
+        var csv = KapeSample.Analysis("FileFolderAccess", "_AutomaticDestinations.csv");
+        if (csv is null)
+            return null;
+        return CsvGroundTruth.Read(csv).FirstOrDefault(r =>
+            r.TryGetValue("SourceFile", out var source)
+            && string.Equals(Path.GetFileName(source), appIdFile, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(r.GetValueOrDefault("EntryNumber", "").Trim(), entryHex, StringComparison.OrdinalIgnoreCase));
     }
 
     // --- helpers ---

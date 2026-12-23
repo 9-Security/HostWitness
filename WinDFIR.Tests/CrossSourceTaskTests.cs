@@ -60,8 +60,8 @@ public class CrossSourceTaskTests
 
     // --- real-sample overlap validation (KAPE Tasks dir + SOFTWARE hive), gated ---
 
-    private const string TasksDir = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Windows\System32\Tasks";
-    private const string SoftwareHive = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Windows\System32\config\SOFTWARE";
+    private static readonly string TasksDir = KapeSample.ExtractedPath(@"Windows\System32\Tasks");
+    private static readonly string SoftwareHive = KapeSample.ExtractedPath(@"Windows\System32\config\SOFTWARE");
 
     [Fact]
     public async Task RealSamples_OnDiskAndTaskCache_OverlapHeavily()

@@ -15,7 +15,7 @@ namespace WinDFIR.Tests;
 // MissingFromLive (hiding) anomaly. Gated on sample presence.
 public class CrossSourceRealHiveTests
 {
-    private const string SystemHive = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Windows\System32\config\SYSTEM";
+    private static readonly string SystemHive = KapeSample.ExtractedPath(@"Windows\System32\config\SYSTEM");
 
     [Fact]
     public async Task RealSystemHive_OfflineServices_FeedDetector()

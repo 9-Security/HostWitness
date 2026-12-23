@@ -10,7 +10,7 @@ namespace WinDFIR.Tests;
 // decoded by SrumECmd (Eric Zimmerman). Skips when the sample is absent so the suite stays portable.
 public class SrumParserGroundTruthTests
 {
-    private const string SrudbPath = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Windows\System32\SRU\SRUDB.dat";
+    private static readonly string SrudbPath = KapeSample.ExtractedPath(@"Windows\System32\SRU\SRUDB.dat");
 
     // SRUDB (page 4096) and qmgr.db (16384) cannot both open in one process (ESE page size is a per-process
     // global). Return null when another ESE DB with a different page size was opened first this test run.

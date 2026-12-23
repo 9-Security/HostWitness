@@ -16,8 +16,8 @@ namespace WinDFIR.Tests.Validation;
 /// </summary>
 public class SrumDifferentialTests
 {
-    private const string SrudbPath = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Windows\System32\SRU\SRUDB.dat";
-    private const string NetworkUsagesCsv = @"D:\cursor\KDFIR\KAPE\KAPE_Analysis\SRUMDatabase\20260312045347_SrumECmd_NetworkUsages_Output.csv";
+    private static readonly string SrudbPath = KapeSample.ExtractedPath(@"Windows\System32\SRU\SRUDB.dat");
+    private static readonly string NetworkUsagesCsv = KapeSample.AnalysisPath("SRUMDatabase", "_SrumECmd_NetworkUsages_Output.csv");
 
     [Fact]
     public void NetworkDataUsage_AgreesWithSrumECmd_AtScale()

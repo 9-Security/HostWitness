@@ -6,7 +6,6 @@ namespace WinDFIR.Tests;
 /// <summary>Per-file results of the offline providers and the Agent's pre-collection file check.</summary>
 public class OfflineSourceTests : IDisposable
 {
-    private const string Case004 = @"D:\cursor\IR_script\DFIR_analyic\upload_file_example\CASE004_ZEN9YA0_20251202_171352_Temp";
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "HostWitness_Offline_" + Guid.NewGuid().ToString("N"));
 
     public OfflineSourceTests() => Directory.CreateDirectory(_dir);
@@ -55,8 +54,7 @@ public class OfflineSourceTests : IDisposable
     [Fact]
     public async Task EventLog_LargeOfflineFile_IsReadPastLiveCap()
     {
-        var security = Path.Combine(Case004, "Security.evtx");
-        if (!File.Exists(security))
+        if (KapeSample.Extracted(@"Windows\System32\winevt\Logs\Security.evtx") is not { } security)
             return;
 
         var provider = new EventLogProvider();

@@ -18,7 +18,9 @@ public class ProviderStopTimeoutTests
         try
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var result = await ProviderLifecycleHelper.StopProvidersAsync(new IProvider[] { ok, hung }, TimeSpan.FromMilliseconds(200));
+            // Each stop runs on a pool task, so the timeout must also cover scheduling when the pool is busy
+            // (other tests run in parallel); 200 ms was too tight for the healthy provider under load.
+            var result = await ProviderLifecycleHelper.StopProvidersAsync(new IProvider[] { ok, hung }, TimeSpan.FromMilliseconds(1500));
 
             Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10));
             Assert.Same(hung, Assert.Single(result.TimedOut));

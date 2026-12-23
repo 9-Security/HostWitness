@@ -15,8 +15,8 @@ namespace WinDFIR.Tests.Validation;
 /// </summary>
 public class JumpListDifferentialTests
 {
-    private const string RecentDir = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\Users\Sharlotlot\AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations";
-    private const string AutoDestCsv = @"D:\cursor\KDFIR\KAPE\KAPE_Analysis\FileFolderAccess\20260312045341_AutomaticDestinations.csv";
+    private static readonly string RecentDir = KapeSample.UserPath(@"AppData\Roaming\Microsoft\Windows\Recent\AutomaticDestinations");
+    private static readonly string AutoDestCsv = KapeSample.AnalysisPath("FileFolderAccess", "_AutomaticDestinations.csv");
 
     [Fact]
     public void DestList_AgreesWithJLECmd_AcrossAllFiles()

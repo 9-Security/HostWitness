@@ -9,7 +9,7 @@ namespace WinDFIR.Tests;
 
 public class BitsParserTests
 {
-    private const string QmgrPath = @"D:\cursor\KDFIR\KAPE\KAPE_Extracted\C\ProgramData\Microsoft\Network\Downloader\qmgr.db";
+    private static readonly string QmgrPath = KapeSample.ExtractedPath(@"ProgramData\Microsoft\Network\Downloader\qmgr.db");
 
     // --- Pure unit tests (no sample needed) ---
 
