@@ -4,12 +4,12 @@
 
 本目錄集中存放專案相關說明與記錄；根目錄以 README、規格書、發布腳本與正式輸出為主。
 
-> **注意**：過時說明已整併至 `待修復問題記錄.md`；原歷史修復記錄（old_docs）已移除以精簡目錄，可自版控歷史還原。
+> **注意**：過時說明與歷史修復記錄（old_docs、`待修復問題記錄.md`）已移除以精簡目錄，可自版控歷史還原；尚未處理的項目統一記在 `TECH_DEBT.md`。
 
 ## 常用（當前狀態）
 
 - **使用說明.md** — HostWitness 主程式使用說明（安裝、介面、分頁、常用操作、設定與參考）
-- **待修復問題記錄.md** — 已知問題與後續修復方向
+- **多主機採集SOP.md** — 多主機採集標準作業程序：準備、收件端、受查主機採集、收件檢查、收尾與監管鏈紀錄
 - **專案進度與目錄說明.md** — 專案進度摘要與目錄結構（含已移除冗餘項目）
 - **LIMITATIONS.md** — 取證限制與即時採集風險說明
 - **VERIFY_AND_SMARTSCREEN.md** — (EN) 下載發行版後的 SmartScreen 警告處理與 SHA256 驗證
@@ -24,7 +24,7 @@
 - **FORENSIC_ASSUMPTIONS.md** — 鑑識假設與限制
 - **RawDisk使用說明.md** — Raw Disk 讀取與 AddRawHive API 使用（離線 Hive 進階）
 - **MFT收集流程說明.md** — MFT 檔案/磁碟載入流程、狀態列提示與 per-source tab 行為
-- **Remote Agent guide** - HostWitness.Agent console usage and deployment notes (kept in repo; out of current stable scope)
+- **遠端採集Agent說明.md** — HostWitness.Agent 參數、結束代碼、採集來源與部署；**CaseRepositoryIntake說明.md** — case repository 與 HTTP intake
 
 ## 編譯與發布
 
@@ -66,7 +66,7 @@
 
 **必須先做**項目多已完成；其餘待辦、可選功能與已知風險彙整於：
 
-- **待修復問題記錄.md** — 已知問題與修復方向、下階段待辦
+- **TECH_DEBT.md** — 已知問題、技術債與下階段待辦
 
 ---
 

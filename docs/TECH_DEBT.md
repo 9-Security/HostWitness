@@ -18,6 +18,7 @@
 | §10 Obsolete API | ⏸ 保留相容，待移除 |
 | §11 Agent 離線 `--evtx` 受採集計時器截斷 | ✅ 已修正（2026-12-05）：離線檔解析到底、不受 20,000 筆上限、採集前檢查、逐檔結果記入 manifest 與 trust |
 | §12 Live 事件記錄讀取最舊的 20,000 筆 | ✅ 已修正（2026-12-05）：改讀最新 20,000 筆，涵蓋範圍記入 manifest 與 trust |
+| §13 Agent 遠端部署實機驗證 | ⏳ 採集 SOP（`多主機採集SOP.md`）與實驗環境腳本（`scripts/lab/`）已備妥；尚未在 Win10／Win11／Server 實機跑過 |
 | `ShellExecute`／`Process.Start` hardening | ✅ 全部集中於 `ShellLaunchHelper`（UI 內已無其他 `Process.Start` 呼叫處） |
 
 ---
@@ -185,6 +186,7 @@
 1. ~~SQLite 遇到較新 `schema_version` 時拒絕並提示；檢視時以唯讀開啟~~ ✅ 已完成。
 2. ~~`manifest.json` 格式版本由匯入與 trust 檢查~~ ✅ 已完成（沿用既有的 `snapshotFormat` 欄位，不另加新欄位）。
 3. 加入 golden sample 測試，版本 bump 時必跑。
+4. 異動 `manifest`、snapshot 或 SQLite schema 前，先做高風險 review，並同步相容性說明與文件（原列於已移除的 `待修復問題記錄.md`）。
 
 ---
 
@@ -261,6 +263,17 @@
 
 ---
 
+## 13. Agent 遠端部署實機驗證（⏳ 待執行）
+
+**現狀**：Agent 的採集、匯出、發布與 intake 都有自動化測試，但「派送到其他主機 → 以 HTTPS 發布 → 彙整主機收件」整條流程只在單機與實驗環境演練過。操作流程寫在 `docs\多主機採集SOP.md`，實驗環境的建置與還原腳本在 `scripts\lab\`。
+
+**待做**：
+- 在 Windows 10、Windows 11 和一個 Server 版本各跑一輪：系統管理員與一般使用者各一次（一般使用者預期結束代碼 `5`）、發布中斷後續傳、intake 上限與封鎖行為。
+- 把實測結果（結束代碼、Collection Trust、稽核記錄）回寫到 SOP 的「已知限制」，並修正過程中發現的問題。
+- 完成後再決定是否發布新版本（v1.5.1 之後的 intake 強化與工具包都還沒有正式發布）。
+
+---
+
 ## 已完成項目（保留紀錄）
 
 - **ShellExecute／`Process.Start` hardening**：`WinDFIR.UI.Services.ShellLaunchHelper` 為唯一入口 — Settings 說明連結走 `TryOpenRegistryHelpLink`（僅應用程式目錄內既有檔案或 `http`／`https`），Process 檢視「開啟目錄」走 `TryRevealPathInExplorer`（僅已存在的本機檔案或資料夾）；失敗時 `Debug.WriteLine` + `MessageBox`。新增呼叫處請改走此 helper。
@@ -279,4 +292,4 @@
 
 ---
 
-**文件更新**：2026-12-06（§6 第一階段：移除多餘空行、依功能拆成 partial 檔、合併四個離線載入處理）；2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-23（新增 §13 遠端部署實機驗證；§7 建議 4 由已移除的 `待修復問題記錄.md` 移入）；2026-12-06（§6 第一階段：移除多餘空行、依功能拆成 partial 檔、合併四個離線載入處理）；2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
