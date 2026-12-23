@@ -13,7 +13,8 @@ public static class OfflineSourcePreflight
     /// (SRUM and BITS) share a page size.
     /// </summary>
     public static IReadOnlyList<string> Check(
-        IEnumerable<string> evtxFiles, IEnumerable<string> srumFiles, IEnumerable<string> bitsFiles, IEnumerable<string> wmiFiles)
+        IEnumerable<string> evtxFiles, IEnumerable<string> srumFiles, IEnumerable<string> bitsFiles, IEnumerable<string> wmiFiles,
+        IEnumerable<string>? amcacheFiles = null, IEnumerable<string>? mftFiles = null)
     {
         var problems = new List<string>();
         var srum = srumFiles.ToList();
@@ -22,7 +23,9 @@ public static class OfflineSourcePreflight
         foreach (var (kind, path) in evtxFiles.Select(p => ("--evtx", p))
                      .Concat(srum.Select(p => ("--srum", p)))
                      .Concat(bits.Select(p => ("--bits", p)))
-                     .Concat(wmiFiles.Select(p => ("--wmi", p))))
+                     .Concat(wmiFiles.Select(p => ("--wmi", p)))
+                     .Concat((amcacheFiles ?? Array.Empty<string>()).Select(p => ("--amcache", p)))
+                     .Concat((mftFiles ?? Array.Empty<string>()).Select(p => ("--mft", p))))
         {
             var problem = CheckReadable(path);
             if (problem is not null)

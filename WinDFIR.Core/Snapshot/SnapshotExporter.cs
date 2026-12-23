@@ -30,6 +30,8 @@ public class SnapshotExporter : ISnapshotExporter
 
         public int SkippedEvidenceReferenceCount { get; init; }
 
+        public int NotBundledEvidenceReferenceCount { get; init; }
+
         public int FailedEvidenceReferenceCount { get; init; }
 
         public bool UsedVssSnapshotForArtifactCopy { get; init; }
@@ -162,6 +164,7 @@ public class SnapshotExporter : ISnapshotExporter
             ["rewrittenEvidenceReferenceCount"] = artifactExport.RewrittenEvidenceReferenceCount,
             ["copiedArtifactFileCount"] = artifactExport.CopiedArtifactFileCount,
             ["skippedEvidenceReferenceCount"] = artifactExport.SkippedEvidenceReferenceCount,
+            ["notBundledEvidenceReferenceCount"] = artifactExport.NotBundledEvidenceReferenceCount,
             ["failedEvidenceReferenceCount"] = artifactExport.FailedEvidenceReferenceCount,
             ["wasArtifactCopyIncomplete"] = artifactExport.WasArtifactCopyIncomplete,
             ["usedVssSnapshotForArtifactCopy"] = artifactExport.UsedVssSnapshotForArtifactCopy,
@@ -411,6 +414,7 @@ public class SnapshotExporter : ISnapshotExporter
         var rewrittenEvidenceReferenceCount = 0;
         var copiedArtifactFileCount = 0;
         var skippedEvidenceReferenceCount = 0;
+        var notBundledEvidenceReferenceCount = 0;
         var failedEvidenceReferenceCount = 0;
 
         using (snapshotContext)
@@ -422,6 +426,11 @@ public class SnapshotExporter : ISnapshotExporter
                     cancellationToken.ThrowIfCancellationRequested();
 
                     var reference = evidence.Reference;
+                    if (NotBundledEvidenceSources.Contains(evidence.Source))
+                    {
+                        notBundledEvidenceReferenceCount++;
+                        continue;
+                    }
                     try
                     {
                         if (!TryResolveArtifactSourcePath(evidence, snapshotContext, out var resolvedReference, out var sourceIdentity))
@@ -471,8 +480,15 @@ public class SnapshotExporter : ISnapshotExporter
             skippedEvidenceReferenceCount,
             failedEvidenceReferenceCount,
             usedVssSnapshotForArtifactCopy,
-            artifactCopyWarning));
+            artifactCopyWarning,
+            notBundledEvidenceReferenceCount));
     }
+
+    /// <summary>
+    /// Evidence left out of raw/ on purpose, counted apart from skipped references so the copy check stays green:
+    /// a whole $MFT is gigabytes and is kept with the original collection instead.
+    /// </summary>
+    private static readonly HashSet<string> NotBundledEvidenceSources = new(StringComparer.Ordinal) { "MftFile" };
 
     private static ArtifactExportResult CreateArtifactExportResult(
         IReadOnlyDictionary<string, string> rewrittenEvidenceReferences,
@@ -481,7 +497,8 @@ public class SnapshotExporter : ISnapshotExporter
         int skippedEvidenceReferenceCount,
         int failedEvidenceReferenceCount,
         bool usedVssSnapshotForArtifactCopy,
-        string? artifactCopyWarning)
+        string? artifactCopyWarning,
+        int notBundledEvidenceReferenceCount = 0)
     {
         return new ArtifactExportResult
         {
@@ -489,6 +506,7 @@ public class SnapshotExporter : ISnapshotExporter
             RewrittenEvidenceReferenceCount = rewrittenEvidenceReferenceCount,
             CopiedArtifactFileCount = copiedArtifactFileCount,
             SkippedEvidenceReferenceCount = skippedEvidenceReferenceCount,
+            NotBundledEvidenceReferenceCount = notBundledEvidenceReferenceCount,
             FailedEvidenceReferenceCount = failedEvidenceReferenceCount,
             UsedVssSnapshotForArtifactCopy = usedVssSnapshotForArtifactCopy,
             ArtifactCopyWarning = artifactCopyWarning
@@ -544,7 +562,7 @@ public class SnapshotExporter : ISnapshotExporter
     private static bool TryGetArtifactSourcePath(EvidenceRef evidence, out string artifactSourcePath)
     {
         artifactSourcePath = string.Empty;
-        if (string.IsNullOrWhiteSpace(evidence.Reference))
+        if (string.IsNullOrWhiteSpace(evidence.Reference) || IsDevicePath(evidence.Reference))
             return false;
 
         switch (evidence.Source)
@@ -561,6 +579,7 @@ public class SnapshotExporter : ISnapshotExporter
             case "SrumDb":
             case "BitsDb":
             case "WmiRepository":
+            case "AmcacheHive":
                 artifactSourcePath = evidence.Reference;
                 return Path.IsPathRooted(artifactSourcePath);
             case "BrowserHistory":
@@ -570,6 +589,14 @@ public class SnapshotExporter : ISnapshotExporter
                 return false;
         }
     }
+
+    /// <summary>
+    /// <c>\\.\</c> and <c>\\?\</c> paths name devices or bypass path normalisation; no provider records evidence
+    /// that way, so such a reference is never copied.
+    /// </summary>
+    private static bool IsDevicePath(string reference) =>
+        reference.StartsWith(@"\\.\", StringComparison.Ordinal) || reference.StartsWith(@"\\?\", StringComparison.Ordinal)
+        || reference.StartsWith("//./", StringComparison.Ordinal) || reference.StartsWith("//?/", StringComparison.Ordinal);
 
     private static string GetArtifactDestinationSubDirectory(string source)
     {
@@ -587,6 +614,7 @@ public class SnapshotExporter : ISnapshotExporter
             "SrumDb" => "srum",
             "BitsDb" => "bits",
             "WmiRepository" => "wmi",
+            "AmcacheHive" => "amcache",
             _ => "other"
         };
     }
@@ -611,6 +639,10 @@ public class SnapshotExporter : ISnapshotExporter
             "SrumDb" => fileName.EndsWith(".dat", StringComparison.OrdinalIgnoreCase),
             "BitsDb" => fileName.EndsWith(".db", StringComparison.OrdinalIgnoreCase) || fileName.EndsWith(".dat", StringComparison.OrdinalIgnoreCase),
             "WmiRepository" => fileName.EndsWith(".data", StringComparison.OrdinalIgnoreCase),
+            // The hive and its transaction logs (replayed when the hive was dirty).
+            "AmcacheHive" => fileName.EndsWith(".hve", StringComparison.OrdinalIgnoreCase)
+                             || fileName.EndsWith(".hve.LOG1", StringComparison.OrdinalIgnoreCase)
+                             || fileName.EndsWith(".hve.LOG2", StringComparison.OrdinalIgnoreCase),
             _ => false
         };
     }

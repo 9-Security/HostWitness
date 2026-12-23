@@ -138,6 +138,10 @@ public partial class MainWindow : Window
         offlineHiveProvider.SetSnapshotService(new VssSnapshotService());
         _providers.Add(offlineHiveProvider);
 
+        var amcacheProvider = new AmcacheProvider();
+        amcacheProvider.SetSnapshotService(new VssSnapshotService());
+        _providers.Add(amcacheProvider);
+
         _providerSession = new ProviderSession(_providers, AcceptEvent);
         
         // Initialize views

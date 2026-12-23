@@ -58,6 +58,9 @@
                 <MenuItem Header="Load _SRUM (SRUDB.dat)..." Click="LoadSrumMenuItem_Click" ToolTip="Parse a System Resource Usage Monitor database (SRUDB.dat) — per-app network and resource usage history. High-volume data."/>
                 <MenuItem Header="Load _BITS (qmgr.db)..." Click="LoadBitsMenuItem_Click" ToolTip="Parse a BITS queue database (qmgr.db) — recovers download URLs and local paths from queued transfer jobs."/>
                 <MenuItem Header="Load _WMI (OBJECTS.DATA)..." Click="LoadWmiMenuItem_Click" ToolTip="Parse a WMI CIM repository (OBJECTS.DATA) — recovers event-subscription persistence (filters/consumers/bindings) for triage."/>
+                <MenuItem Header="Load _MFT (staged executables/scripts)..." Click="LoadMftMenuItem_Click" ToolTip="Scan a collected $MFT and add executables and scripts in staging folders (Temp, Downloads, Desktop, Users\Public, Recycle Bin, PerfLogs, Windows\Tasks, Windows\Debug) to the timeline, deleted files included."/>
+                <MenuItem Header="Scan Live MFT for Staged Files..." Click="ScanLiveMftMenuItem_Click" ToolTip="Read the system drive's whole $MFT raw (Administrator) and add the same staging-folder files to the timeline."/>
+                <MenuItem Header="Load _Amcache (Amcache.hve)..." Click="LoadAmcacheMenuItem_Click" ToolTip="Add a collected Amcache.hve to the timeline: inventoried files (path, SHA1, PE link time) and installed programs. Its .LOG1/.LOG2 next to it are replayed when the hive is dirty."/>
                 <Separator/>
                 <MenuItem Header="Save _session now" Click="SaveSessionMenuItem_Click" ToolTip="Save current timeline to last session (restore on next start)"/>
                 <MenuItem Header="Save _layout now" Click="SaveLayoutMenuItem_Click" ToolTip="Save window position, size, and tab selection"/>

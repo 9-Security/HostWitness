@@ -52,6 +52,8 @@ public static class CollectionManifestBuilder
     public const string EtwTotalDropsKey = "etwTotalDrops";
     public const string UiBackpressureDroppedKey = "uiBackpressureDroppedTotal";
     public const string KnownLimitationsKey = "knownLimitations";
+    /// <summary>One entry per registry hive opened: whether it was dirty and its transaction logs were replayed.</summary>
+    public const string HiveTransactionLogsKey = "hiveTransactionLogs";
 
     private static readonly string[] BaseKnownLimitations =
     {
@@ -104,6 +106,11 @@ public static class CollectionManifestBuilder
             extras[CollectionTrustAssessor.ProvidersAbandonedKey] = abandoned.ToList();
         if (inputs.CollectionWarnings.Count > 0)
             extras[CollectionTrustAssessor.CollectionWarningsKey] = inputs.CollectionWarnings.ToList();
+
+        // Dirty hives whose logs could not be replayed are also collection warnings (amber in Collection Trust).
+        var hiveReplays = inputs.Providers.OfType<Parsers.IHiveReplayReporter>().SelectMany(p => p.HiveReplays).ToList();
+        if (hiveReplays.Count > 0)
+            extras[HiveTransactionLogsKey] = hiveReplays.Select(r => r.ToManifestEntry()).ToList();
 
         // A live event log read still running (UI) or stopped (Agent) at export time is marked incomplete.
         var liveEventLog = inputs.Providers.OfType<EventLogProvider>().FirstOrDefault(p => !p.IsOfflineMode);

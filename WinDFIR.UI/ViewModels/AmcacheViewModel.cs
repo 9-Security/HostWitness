@@ -82,7 +82,7 @@ public class AmcacheViewModel : BaseViewModel
                                 ProductName = entry.ProductName,
                                 Path = entry.Path,
                                 Sha1 = entry.Sha1,
-                                FileId = entry.FileId,
+                                FileId = string.IsNullOrEmpty(entry.FileId) ? entry.ProgramId : entry.FileId, // programs have only a ProgramId
                                 FileSize = entry.FileSize,
                                 LastWriteTimeUtc = entry.LastWriteTimeUtc,
                                 InstallDateRaw = entry.InstallDateRaw

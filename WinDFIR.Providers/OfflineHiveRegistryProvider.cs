@@ -1,6 +1,7 @@
 using System.Globalization;
 using Registry;
 using Registry.Abstractions;
+using WinDFIR.Core;
 using WinDFIR.Core.Entities;
 using WinDFIR.Core.IO;
 using WinDFIR.Core.Snapshot;
@@ -15,18 +16,21 @@ namespace WinDFIR.Providers;
 /// Emits basic hive presence events to bootstrap offline parsing workflow.
 /// Supports VSS snapshot and optional raw disk read (AddRawHive) when offset/size are known.
 /// </summary>
-public class OfflineHiveRegistryProvider : IProvider
+public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
 {
     public string Name => "OfflineHiveRegistryProvider";
     public event EventHandler<ActivityEvent>? EventProduced;
 
     private readonly List<string> _hivePaths = new();
     private readonly List<string> _rawTempFiles = new();
-    private static bool _encodingRegistered;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<HiveReplayResult> _hiveReplays = new();
     private VssSnapshotService? _snapshotService;
     private VssSnapshotContext? _snapshotContext;
 
     public IReadOnlyList<string> HivePaths => _hivePaths.AsReadOnly();
+
+    /// <inheritdoc />
+    public IReadOnlyList<HiveReplayResult> HiveReplays => _hiveReplays.ToArray();
 
     public void AddHivePath(string path)
     {
@@ -85,6 +89,7 @@ public class OfflineHiveRegistryProvider : IProvider
     {
         return Task.Run(() =>
         {
+            _hiveReplays.Clear();
             if (_snapshotContext == null && _snapshotService != null)
             {
                 _snapshotContext = _snapshotService.TryCreateContextForPaths(_hivePaths, out var warning);
@@ -117,14 +122,11 @@ public class OfflineHiveRegistryProvider : IProvider
                     if (!File.Exists(resolvedPath))
                         continue;
 
-                    if (!_encodingRegistered)
-                    {
-                        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-                        _encodingRegistered = true;
-                    }
-
-                    var hive = new RegistryHive(resolvedPath);
-                    hive.ParseHive();
+                    // A dirty hive's newest changes are only in its .LOG1/.LOG2: replay them (in memory).
+                    var (hive, replay) = HiveLoader.Load(resolvedPath);
+                    _hiveReplays.Enqueue(replay with { HivePath = hivePath });
+                    if (replay.MayBeIncomplete)
+                        CollectionWarnings.Add($"OfflineHive: {Path.GetFileName(hivePath)}: {replay.Message}");
                     var root = hive.Root;
 
                     if (root == null)
@@ -147,9 +149,10 @@ public class OfflineHiveRegistryProvider : IProvider
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Skip hives we can't read
+                    // One unreadable hive must not stop the others, but it must not vanish silently either.
+                    CollectionWarnings.Add($"OfflineHive: {Path.GetFileName(hivePath)} could not be read: {ex.Message}");
                 }
             }
         }, cancellationToken);

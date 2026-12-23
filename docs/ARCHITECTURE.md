@@ -55,7 +55,7 @@ Main third-party packages: `Registry` (offline hive parsing), `OpenMcdf` (Jump L
                                    └──► IArtifactSink ──► central case repository
 ```
 
-The MFT is a separate path: `RawDiskReader` reads `$MFT` bytes and `MftParser` produces `MftEntry` records that the MFT view displays directly. MFT entries are not converted into `ActivityEvent`s.
+The MFT view is a separate path: `RawDiskReader` reads `$MFT` bytes and `MftParser` produces `MftEntry` records that the MFT view displays directly, without making `ActivityEvent`s. Only the opt-in `MftStagingProvider` turns MFT records into events. It streams a whole `$MFT` (a collected file, or a live volume through `RawDiskReader.OpenMftStream`) through `MftStagingScanner` and emits only executables and scripts in staging folders (§10).
 
 ---
 
@@ -112,7 +112,7 @@ Live providers keep producing events until stopped; static providers enumerate t
 | Offline databases (opt-in) | `SrumProvider` (`SRUDB.dat`), `BitsProvider` (`qmgr.db`), `WmiProvider` (`OBJECTS.DATA`) |
 | Other | `ProcessMemoryDumper` (on-demand minidump/full dump, not a provider), `StubProvider` (test pipeline) |
 
-Format decoding lives in `Providers/Parsers/` (Amcache, AppCompatCache, BAM/DAM, BITS, DestList, LNK, Prefetch, RecentDocs, PSReadLine, Scheduled Task XML, SRUM, TaskCache, UserAssist, WMI). `OfflineRegistryPersistenceEnrichment` adds decoded fields to offline-hive persistence events. `EseDatabaseReader` is the shared ESE reader: it copies the database to a private temp file and attaches it read-only with recovery off, so dirty-shutdown copies can be read without modifying evidence.
+Format decoding lives in `Providers/Parsers/`. `HiveLoader` opens every offline registry hive. A dirty hive (primary and secondary sequence numbers differ) has its `.LOG1`/`.LOG2` replayed in memory. Providers that load hives implement `IHiveReplayReporter`, and the manifest builder writes the outcomes as `hiveTransactionLogs`. The parsers cover Amcache, AppCompatCache, BAM/DAM, BITS, DestList, LNK, Prefetch, RecentDocs, PSReadLine, Scheduled Task XML, SRUM, TaskCache, UserAssist, WMI). `OfflineRegistryPersistenceEnrichment` adds decoded fields to offline-hive persistence events. `EseDatabaseReader` is the shared ESE reader: it copies the database to a private temp file and attaches it read-only with recovery off, so dirty-shutdown copies can be read without modifying evidence.
 
 ### 5.3 Back-pressure and drop accounting
 
@@ -179,7 +179,7 @@ snapshot_<timestamp>/
 ├── timeline.json     # events (written incrementally to limit peak memory)
 ├── entities.json     # entity keys referenced by the events
 ├── manifest.json     # collection metadata (below)
-├── raw/              # copied evidence files (hives, .evtx, srum/, bits/, wmi/, browser DBs, ...)
+├── raw/              # copied evidence files (hives, .evtx, srum/, bits/, wmi/, amcache/ (hive + logs), browser DBs, ...; never a whole $MFT)
 └── hashes.txt        # SHA-256 of every file above
 ```
 
@@ -228,7 +228,8 @@ Publishing is integrity-gated, idempotent on `collectionId`, and resumable. TLS 
 ## 10. Low-level I/O and MFT (`Core/IO`, `Core/Mft`)
 
 - `RawDiskReader` reads sectors from `\\.\PhysicalDriveN` and loads `$MFT` from a volume with an ordered fallback: raw volume → backup-privilege direct read (`BackupPrivilege`) → VSS. Each read is capped at 100 MB (`MftReadLimitBytes`, `RawReadLimitBytes`), and partial sources are labeled.
-- `MftParser` detects the record size (1024/4096), parses records into `MftEntry` (standard-information and file-name timestamps, in-use/deleted, time-stomp suspicion), and rebuilds full paths per source.
+- `MftParser` detects the record size (1024/4096). It parses records into `MftEntry`: standard-information and file-name timestamps, in-use/deleted, directory flag, record and parent sequence numbers, time-stomp suspicion. It rebuilds full paths per source.
+- `RawDiskReader.OpenMftStream` opens a live volume's whole `$MFT` as a forward-only `MftRunStream` over its data runs, with no 100 MB cap. `MftStagingScanner` makes one pass over the records. It keeps a folder map and the files with an executable or script extension, then resolves each path through the parent chain. A parent counts only when its sequence number matches, or is one higher for a freed folder. Only files under a staging folder are kept, the newest 50,000 at most.
 
 ---
 

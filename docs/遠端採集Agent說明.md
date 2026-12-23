@@ -27,6 +27,7 @@ powershell -ExecutionPolicy Bypass -File publish-agent.ps1 -OutDir "C:\Deploy\Ag
 ```text
 HostWitness.Agent.exe [輸出目錄] [採集秒數] [--etw] [--providers=名稱1,名稱2,...]
                       [--evtx=檔案,...] [--srum=檔案,...] [--bits=檔案,...] [--wmi=檔案,...]
+                      [--amcache=檔案,...] [--mft=檔案或磁碟機,...]
                       [--offline-timeout=秒數] [--repo=路徑或URL] [--repo-token-file=檔案 | --repo-token=金鑰] [--repo-allow-plaintext]
                       [--sigma[=規則資料夾,...]]
 HostWitness.Agent.exe --sigma-check=規則資料夾
@@ -41,9 +42,11 @@ HostWitness.Agent.exe intake --repo=資料夾 --prefix=URL [--token-file=檔案]
 - **--etw**：啟用 ETW 監控（ETWMonitorProvider）。預設不啟用以減輕負載。
 - **--providers=...**：僅啟用所列的採集器（逗號分隔、不區分大小寫）。若省略則啟用除 ETW 外之全部。
 - **--evtx=...**：改用離線 `.evtx` 檔（逗號分隔）；指定後 EventLog 轉為**離線模式**，不讀本機頻道。
+- **--amcache=...**：讀取採集到的 `Amcache.hve`（同資料夾的 `.LOG1`／`.LOG2` 會一起使用），取代讀本機 Amcache。hive、`.LOG1`、`.LOG2` 三個檔都會打包進 `raw/amcache/`。
+- **--mft=...**：列出 `$MFT` 中位於暫存區的執行檔與腳本（Temp、Downloads、Desktop、`Users\Public`、`$Recycle.Bin`、`PerfLogs`、`Windows\Tasks`／`Debug` 等），已刪除的也算。值可以是採集到的 `$MFT` 檔，或磁碟機代號如 `C:`（直接讀 live 磁區，需系統管理員）。每個磁區最多 50,000 筆（保留最新的，超過會警告）。原始 `$MFT` 不打包。只在有指定 `--mft` 時才會執行。
 - **--srum=... / --bits=... / --wmi=...**：提供 `SRUDB.dat` / `qmgr.db` / `OBJECTS.DATA` 檔路徑以啟用對應的**選用**採集器（無預設路徑，需明確指定）。
 - **離線檔先檢查、再解析到底**：
-  - **採集前檢查**：`--evtx/--srum/--bits/--wmi` 的每個檔案都要存在、非空、可讀；被 Windows 鎖住、權限不足、給成資料夾，或 SRUM 與 BITS 的 ESE page size 不同（同一程序只能開一種），都會列出原因並以結束代碼 `1` 結束、**不開始採集**。
+  - **採集前檢查**：`--evtx/--srum/--bits/--wmi/--amcache/--mft`（`--mft` 只檢查檔案，不檢查磁碟機代號）的每個檔案都要存在、非空、可讀；被 Windows 鎖住、權限不足、給成資料夾，或 SRUM 與 BITS 的 ESE page size 不同（同一程序只能開一種），都會列出原因並以結束代碼 `1` 結束、**不開始採集**。
   - **解析到底**：離線檔不受採集秒數限制，也不受 live 的每日誌 20,000 筆上限；Agent 會等它們解析完才停止（採集秒數只決定 live 採集至少跑多久）。**--offline-timeout=秒數** 為等待上限，預設 1800，`0` = 不限，最大 4,000,000。讀取卡在無回應的網路磁碟等 I/O 上時，逾時無法中斷它；為此停止 provider 時每個最多等 60 秒；逾時的 provider 被放棄（執行緒可能仍在跑，但它的事件會在匯出前被擋下，不會混入 snapshot），Agent 照常匯出並以結束代碼 `5` 結束，manifest 記錄 `providersAbandoned`，Collection Trust「Provider shutdown」紅燈。
   - **頻道不存在也會記錄**：Security／System／Application 不存在視為錯誤；選用頻道（Sysmon 等）不存在會標為 not installed（取消註冊頻道也是反鑑識手法，因此要看得到）。
   - **主控台輸出會過濾控制字元與雙向文字字元**，主機檔名或例外訊息無法偽造輸出行。
@@ -58,7 +61,7 @@ HostWitness.Agent.exe intake --repo=資料夾 --prefix=URL [--token-file=檔案]
 - **--sigma**：採集結束後以內建 SigmaHQ 規則（2,088 條）比對事件記錄，命中以 `Category=Detection` 事件寫入 Snapshot，掃描摘要記於 manifest 的 `sigmaScan`。**--sigma=資料夾,...** 另外載入自訂規則（遞迴讀 `*.yml`/`*.yaml`；與內建同 `id` 者取代內建）。規則在採集**前**載入，資料夾有問題會先列出。同時執行內建關聯獵捕（下載後執行、持久化後執行，見 LIMITATIONS §27a／§27b），命中同樣寫入 Snapshot，摘要記於 manifest 的 `correlationHunts`。
 - **--sigma-check=資料夾**：只驗證規則資料夾、不採集；每個無法載入的檔案輸出一行 `SKIP<TAB>路徑<TAB>原因`。限制與不支援的語法見 [LIMITATIONS §27](LIMITATIONS.md)。
 
-**Provider 名稱（`--providers=` 用）**：`Process`（LiveProcess）、`Service`（LiveService）、`ProcessCrossCheck`（程序隱藏交叉比對）、`Net`（NetConnection）、`EventLog`、`RecentLnk`、`JumpList`、`BrowserHistory`、`ScheduledTask`、`PowerShellHistory`、`StartupFolder`、`Motw`（網路標記）、`Registry`（Live，需政策啟用）、`OfflineHive`、`ETW`。SRUM / BITS / WMI **不**走 `--providers=`，而是以上述 `--srum/--bits/--wmi` 檔案參數啟用。
+**Provider 名稱（`--providers=` 用）**：`Process`（LiveProcess）、`Service`（LiveService）、`ProcessCrossCheck`（程序隱藏交叉比對）、`Net`（NetConnection）、`EventLog`、`RecentLnk`、`JumpList`、`BrowserHistory`、`ScheduledTask`、`PowerShellHistory`、`StartupFolder`、`Motw`（網路標記）、`Amcache`、`Registry`（Live，需政策啟用）、`OfflineHive`、`ETW`。SRUM / BITS / WMI / MFT **不**走 `--providers=`，而是以上述 `--srum/--bits/--wmi/--mft` 參數啟用。
 
 ### 結束代碼（process exit code）
 
@@ -69,7 +72,7 @@ HostWitness.Agent.exe intake --repo=資料夾 --prefix=URL [--token-file=檔案]
 | **2** | 採集**停止**階段有失敗（任一 `StopAsync` 回報錯誤）；**不會**匯出 Snapshot（stderr 會標示 export skipped）。錯誤訊息於 stderr。 |
 | **3** | 已使用 `--repo` 發布：Snapshot **匯出成功**，但發布到中央 repository 失敗（本機 bundle 仍完整無損，可手動回傳）。錯誤訊息於 stderr。 |
 | **4** | `--sigma-check`：資料夾中有無法載入的規則（全部可載入時為 0）。 |
-| **5** | Snapshot **已匯出**（有 `--repo` 時也已發布），但**證據不完整**，任一即是：`--evtx/--srum/--bits/--wmi` 有檔案失敗、未讀到、達 `--offline-timeout` 或有記錄無法解碼；live 事件記錄讀取在完成前被中止；Security／System／Application 無法讀取（**未以管理員執行時 Security 必然讀不到，因此結束代碼為 5**）或不存在；任一頻道有記錄無法解碼；事件 index 滿了而淘汰事件；超過匯出上限 50 萬筆；有 provider 在 60 秒內停不下來而被放棄。stderr 最後會列出 `Evidence is INCOMPLETE` 與每個原因，細節見 manifest 與 Collection Trust。bundle 仍應回傳（部分證據仍是證據），但不可視為完整採集。發布失敗時優先回傳 `3`。 |
+| **5** | Snapshot **已匯出**（有 `--repo` 時也已發布），但**證據不完整**，任一即是：`--evtx/--srum/--bits/--wmi/--amcache/--mft` 有來源失敗、未讀到、達 `--offline-timeout` 或有記錄無法解碼；live 事件記錄讀取在完成前被中止；Security／System／Application 無法讀取（**未以管理員執行時 Security 必然讀不到，因此結束代碼為 5**）或不存在；任一頻道有記錄無法解碼；事件 index 滿了而淘汰事件；超過匯出上限 50 萬筆；有 provider 在 60 秒內停不下來而被放棄。stderr 最後會列出 `Evidence is INCOMPLETE` 與每個原因，細節見 manifest 與 Collection Trust。bundle 仍應回傳（部分證據仍是證據），但不可視為完整採集。發布失敗時優先回傳 `3`。 |
 
 自動化腳本請以結束代碼判斷是否應回傳或重試；勿僅依主控台「Done」字樣判斷成功。
 
@@ -114,12 +117,14 @@ Agent 與 UI 共用**同一套 Providers**（`WinDFIR.Core` + `WinDFIR.Providers
 | `PowerShellHistory` | PSReadLine 歷史 | ✅ | **是**（讀所有使用者） |
 | `StartupFolder` | Startup 資料夾持久化 | ✅ | **是**（完整列舉） |
 | `Motw` | 網路標記（`Zone.Identifier`） | ✅ | **是**（讀其他使用者） |
-| `OfflineHive` | 離線登錄檔 hive | ✅ | **是**（鎖定 hive 走 VSS） |
+| `OfflineHive` | 離線登錄檔 hive（dirty 時重播交易紀錄） | ✅ | **是**（鎖定 hive 走 VSS） |
+| `Amcache` | `Amcache.hve` inventory 檔案與已安裝程式 / `--amcache=` 離線檔 | ✅ | **是**（hive 鎖定，走 VSS） |
 | `Registry`（RegistrySearch） | Live 登錄檔 autorun/MRU | ⚠️ 政策關閉 | 否（預設機碼） |
 | `ETW`（ETWMonitor） | procmon 式即時活動 | ❌ `--etw` | **是** |
 | SRUM（`--srum=`） | SRUDB.dat 使用歷史 | ❌ 選用 | 取得 live 檔需管理員+VSS |
 | BITS（`--bits=`） | qmgr.db 下載作業 | ❌ 選用 | 取得 live 檔需管理員+VSS |
 | WMI（`--wmi=`） | OBJECTS.DATA 訂閱持久化 | ❌ 選用 | 取得 live 檔需管理員+VSS |
+| MFT（`--mft=`） | 暫存區的執行檔與腳本（含已刪除） | ❌ 選用 | 讀 live 磁區（`C:`）需管理員；讀檔不需 |
 
 ### 各採集器詳細來源
 
@@ -159,10 +164,13 @@ Agent 與 UI 共用**同一套 Providers**（`WinDFIR.Core` + `WinDFIR.Providers
   - 無專屬 parser 的二進位值以 **hex 截斷至 200 字元**呈現；所有 FILETIME 解碼都做範圍檢查避免捏造時間。
 - **RegistrySearch**（Live，預設**關閉**，需 `RegistryLivePolicy` 政策啟用）— 預設僅四條查詢：HKCU/HKLM `…\CurrentVersion\Run`、HKCU `…\Explorer\RecentDocs`（遞迴）、HKCU `…\Explorer\RunMRU`。皆 HKCU 或世界可讀 HKLM，**免提權**。標頭註明：鑑識請優先用 OfflineHive。
 
+- **Amcache**（預設開啟；`--amcache=` 改讀離線檔）— `%SystemRoot%\AppCompat\Programs\Amcache.hve` 的 `Root\InventoryApplicationFile`（路徑、SHA1、大小、PE link time、ProgramId）與 `Root\InventoryApplication`（已安裝程式）。事件時間是機碼的最後寫入時間。live hive 被系統鎖定，需要管理員與 VSS；讀不到時會留下 collection warning。只代表 Windows 看過這個檔案，不作為 hunt 的執行證據。
+
 #### 選用資料庫（需以參數明確提供檔案，無預設路徑）
 
 - **SRUM**（`--srum=SRUDB.dat`）— 經 OS ESE 引擎解析；表含 Network Data Usage、Network Connectivity、Application Resource、Energy Usage、Application Timeline 等（GUID→名稱對照）+ `SruDbIdMapTable` 解析 App/User。每表上限 `100_000`（保留最新、超出警告）。Live 檔 `%SystemRoot%\System32\sru\SRUDB.dat` 鎖定 → 需管理員+VSS 取得；provider 本身只需讀預先複製的檔。
 - **BITS**（`--bits=qmgr.db`）— ESE 表 `Files`/`Jobs`。現代 qmgr.db 為單一未公開二進位 blob，採**保守 UTF-16LE 字串擷取**（可列印 run ≥4），分類 URL / drive-UNC 路徑 / 其他；位元組數、狀態、檔案排序**刻意不解碼**。Live 檔 `%ProgramData%\Microsoft\Network\Downloader\qmgr.db`。
+- **MFT**（`--mft=$MFT檔` 或 `--mft=C:`）— 一次讀完整張 MFT，只保留位於暫存區的執行檔（`.exe .dll .sys .scr .com .cpl .ocx .msi`）與腳本（`.ps1 .psm1 .bat .cmd .vbs .vbe .js .jse .wsf .hta .jar .lnk`），已刪除的也算。每筆帶 $SI／$FN 時間與時間竄改旗標。已刪除檔案的上層資料夾記錄若已被重用（sequence number 不符），就不給路徑，只計數。讀 live 磁區沒有 100 MB 上限（和 UI 的 MFT 分頁不同）。KAPE 版面（`...\C\$MFT`）會自動用 `C:` 當路徑前綴。
 - **WMI**（`--wmi=OBJECTS.DATA`）— CIM repository 訂閱持久化三元組（`__EventFilter`/Consumer/`__FilterToConsumerBinding`）。採 triage 法（類 PyWMIPersistenceFinder，可列印 ASCII run ≥3）；**不**做完整 CIM 解析、**不**解碼 consumer 命令列/腳本 payload（需真正的 CIM parser，以免捏造）。Live 檔 `%SystemRoot%\System32\wbem\Repository\OBJECTS.DATA`。
 
 ### 跨採集器注意
@@ -294,4 +302,4 @@ robocopy \\TARGET_PC\C$\Collect D:\Snapshots\TARGET_PC /E /MIR /R:2 /W:5
 
 ---
 
-**文件更新**：2026-12-23（參數檢查：不認得的選項與無效參數在採集前拒絕、新增 `--help`；標準化採集流程改見 `多主機採集SOP.md`）；2026-12-05（停止 provider 設上限，卡住的 provider 被放棄而非讓 Agent 卡死）；2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。
+**文件更新**：2026-12-23（新增 `--amcache`、`--mft` 與 `Amcache` provider；離線 hive 會重播交易紀錄）；2026-12-23（參數檢查：不認得的選項與無效參數在採集前拒絕、新增 `--help`；標準化採集流程改見 `多主機採集SOP.md`）；2026-12-05（停止 provider 設上限，卡住的 provider 被放棄而非讓 Agent 卡死）；2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。

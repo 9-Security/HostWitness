@@ -111,6 +111,114 @@ public class MftAcquisitionRegressionTests
         Assert.Equal("D", viewModel.Tabs[0].SourceKey);
     }
 
+    [Fact]
+    public void OpenMftStream_FollowsEveryRun_AndStopsAtTheLogicalSize()
+    {
+        // Two runs (2 clusters at LCN 20, 1 cluster at LCN 24), logical size 1,536 bytes: the stream is the runs joined.
+        using var volume = new MemoryStream(CreatePhysicalDriveImageWithPartitionOffset(0));
+
+        var opened = RawDiskReader.OpenMftStream(volume);
+
+        Assert.Null(opened.FailureReason);
+        Assert.Equal(1024, opened.RecordSize);
+        Assert.Equal(1536, opened.LogicalSizeBytes);
+        using var mft = new MemoryStream();
+        opened.Stream!.CopyTo(mft);
+        var bytes = mft.ToArray();
+        Assert.Equal(1536, bytes.Length);
+        Assert.All(bytes[..1024], b => Assert.Equal((byte)0x41, b));
+        Assert.All(bytes[1024..], b => Assert.Equal((byte)0x42, b));
+    }
+
+    [Fact]
+    public void OpenMftStream_IsNotCappedLikeTheInMemoryRead()
+    {
+        const int bytesPerSector = 512;
+        const byte sectorsPerCluster = 8;
+        const int clusterSize = bytesPerSector * sectorsPerCluster;
+        long logicalSizeBytes = RawDiskReader.MftReadLimitBytes + 4096L + 1024L;
+        long clusterCount = (logicalSizeBytes + clusterSize - 1) / clusterSize;
+        const long dataRunLcn = 40;
+        var volume = new SparsePatternStream((dataRunLcn + clusterCount) * clusterSize);
+        volume.AddBytes(0, CreateNtfsBootSector(mftLcn: 4, bytesPerSector: bytesPerSector, sectorsPerCluster: sectorsPerCluster, mftRecordSize: 1024));
+        volume.AddBytes(4 * clusterSize, CreateRecordZeroWithRunList((ulong)logicalSizeBytes, CreateRunList((clusterCount, dataRunLcn))));
+        volume.AddFill(dataRunLcn * clusterSize, clusterCount * clusterSize, 0x5A);
+
+        var opened = RawDiskReader.OpenMftStream(volume);
+
+        Assert.Null(opened.FailureReason);
+        var buffer = new byte[1 << 16];
+        long total = 0;
+        int read;
+        byte last = 0;
+        while ((read = opened.Stream!.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            last = buffer[read - 1];
+        }
+        Assert.Equal(logicalSizeBytes, total);
+        Assert.Equal((byte)0x5A, last);
+    }
+
+    [Fact]
+    public void OpenMftStream_RejectsANonNtfsVolume()
+    {
+        using var volume = new MemoryStream(new byte[8192]);
+
+        var opened = RawDiskReader.OpenMftStream(volume);
+
+        Assert.Null(opened.Stream);
+        Assert.Contains("not an NTFS volume", opened.FailureReason);
+    }
+
+    [Theory]
+    [InlineData(0L, 4096L, 4096L, 4096L, 8192L, 100_000L, true, null)]            // two adjacent runs
+    [InlineData(4096L, 4096L, 0L, 4096L, 8192L, 100_000L, true, null)]            // out of order is fine
+    [InlineData(0L, 8192L, 4096L, 4096L, 8192L, 100_000L, false, "overlap")]      // clusters read twice
+    [InlineData(0L, 4096L, 98_304L, 4096L, 8192L, 100_000L, false, "past the end")]
+    [InlineData(0L, 4096L, 4096L, 4096L, 200_000L, 100_000L, false, "larger than the volume")]
+    [InlineData(0L, 8192L, 8192L, 8192L, 16384L, 0L, true, null)]                 // volume size unknown
+    public void TryValidateMftRuns_RejectsRunListsNoRealMftHas(long off1, long len1, long off2, long len2, long logical,
+        long volume, bool ok, string? reason)
+    {
+        var valid = RawDiskReader.TryValidateMftRuns(new List<(long, long)> { (off1, len1), (off2, len2) }, logical, volume,
+            out var runBytes, out var failure);
+
+        Assert.Equal(ok, valid);
+        if (ok)
+            Assert.Equal(len1 + len2, runBytes);
+        else
+            Assert.Contains(reason!, failure);
+    }
+
+    [Fact]
+    public void OpenMftStream_RunListShorterThanTheTable_IsFlagged()
+    {
+        // Logical size 4,096 but the runs cover 1,536 bytes: the rest would be in an $ATTRIBUTE_LIST.
+        var image = CreatePhysicalDriveImageWithPartitionOffset(0);
+        var record = CreateRecordZeroWithRuns(logicalSizeBytes: 4096, firstRunLcn: 20, firstRunLengthClusters: 2, secondRunDelta: 4, secondRunLengthClusters: 1);
+        Array.Copy(record, 0, image, 4 * 512, record.Length);
+        using var volume = new MemoryStream(image);
+
+        var opened = RawDiskReader.OpenMftStream(volume);
+
+        Assert.Null(opened.FailureReason);
+        Assert.True(opened.RunsIncomplete);
+        Assert.Equal(1536, opened.RunBytes);
+        using var mft = new MemoryStream();
+        opened.Stream!.CopyTo(mft);
+        Assert.Equal(1536, mft.Length);
+    }
+
+    [Fact]
+    public void MftRunStream_ReportsARunThatEndsEarly()
+    {
+        using var volume = new MemoryStream(new byte[4096]);
+        using var stream = new MftRunStream(volume, new List<(long, long)> { (0, 8192) }, 8192);
+
+        Assert.Throws<IOException>(() => stream.CopyTo(Stream.Null));
+    }
+
     private static byte[] CreateRecordZeroWithRuns(
         ulong logicalSizeBytes = 12288,
         byte firstRunLcn = 0x64,

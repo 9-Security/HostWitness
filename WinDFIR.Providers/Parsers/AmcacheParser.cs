@@ -22,34 +22,36 @@ public class AmcacheEntry
     public long FileSize { get; set; }
     public DateTime? LastWriteTimeUtc { get; set; }
     public string InstallDateRaw { get; set; } = string.Empty;
+    /// <summary>PE link (compile) time as Amcache records it (<c>LinkDate</c>, "MM/dd/yyyy HH:mm:ss"); empty when absent.</summary>
+    public string LinkDateRaw { get; set; } = string.Empty;
+    /// <summary><c>ProgramId</c>: links a file entry to its <c>InventoryApplication</c> program.</summary>
+    public string ProgramId { get; set; } = string.Empty;
+    /// <summary><c>IsOsComponent</c> value when present ("1"/"0"), otherwise empty.</summary>
+    public string IsOsComponentRaw { get; set; } = string.Empty;
 }
 
 public static class AmcacheParser
 {
-    private static bool _encodingRegistered;
+    /// <summary>Entries of an Amcache hive (missing file = empty). See <see cref="ParseWithReplay"/> for the log replay outcome.</summary>
+    public static List<AmcacheEntry> Parse(string hivePath) =>
+        File.Exists(hivePath) ? ParseWithReplay(hivePath).Entries : new List<AmcacheEntry>();
 
-    public static List<AmcacheEntry> Parse(string hivePath)
+    /// <summary>
+    /// Parses <c>InventoryApplication</c> and <c>InventoryApplicationFile</c>, after replaying the hive's transaction
+    /// logs when it is dirty (Amcache usually is on a live or freshly collected system). Throws when the hive cannot be read.
+    /// </summary>
+    public static (List<AmcacheEntry> Entries, HiveReplayResult Replay) ParseWithReplay(string hivePath)
     {
         var entries = new List<AmcacheEntry>();
-        if (!File.Exists(hivePath))
-            return entries;
-
-        if (!_encodingRegistered)
-        {
-            System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-            _encodingRegistered = true;
-        }
-
-        var hive = new RegistryHive(hivePath);
-        hive.ParseHive();
+        var (hive, replay) = HiveLoader.Load(hivePath);
         var root = hive.Root;
         if (root == null)
-            return entries;
+            return (entries, replay);
 
         ParseSection(root, @"Root\InventoryApplication", "Application", entries);
         ParseSection(root, @"Root\InventoryApplicationFile", "File", entries);
 
-        return entries;
+        return (entries, replay);
     }
 
     private static void ParseSection(RegistryKey root, string path, string entryType, List<AmcacheEntry> entries)
@@ -65,8 +67,7 @@ public static class AmcacheParser
             var version = GetStringValue(subKey, "Version");
             var productName = GetStringValue(subKey, "ProductName");
             var fileId = GetStringValue(subKey, "FileId");
-            if (string.IsNullOrWhiteSpace(fileId))
-                fileId = GetStringValue(subKey, "ProgramId");
+            var programId = GetStringValue(subKey, "ProgramId");
 
             var pathValue = GetStringValue(subKey, "LowerCaseLongPath");
             if (string.IsNullOrWhiteSpace(pathValue))
@@ -80,9 +81,10 @@ public static class AmcacheParser
                     pathValue = Path.Combine(rootDir, name);
             }
 
-            var sha1 = NormalizeAmcacheSha1(GetHexValue(subKey, "SHA1"));
+            // Windows 10+ keeps the SHA1 in FileId ("0000" + 40 hex digits); older layouts had a SHA1 value.
+            var sha1 = Sha1FromFileId(fileId);
             if (string.IsNullOrWhiteSpace(sha1))
-                sha1 = NormalizeAmcacheSha1(GetHexValue(subKey, "Sha1"));
+                sha1 = NormalizeAmcacheSha1(GetHexValue(subKey, "SHA1"));
 
             var fileSize = GetLongValue(subKey, "Size");
             if (fileSize == 0)
@@ -110,9 +112,12 @@ public static class AmcacheParser
                 Path = pathValue,
                 Sha1 = sha1,
                 FileId = fileId,
+                ProgramId = programId,
                 FileSize = fileSize,
                 LastWriteTimeUtc = subKey.LastWriteTime?.UtcDateTime,
-                InstallDateRaw = installDate
+                InstallDateRaw = installDate,
+                LinkDateRaw = GetStringValue(subKey, "LinkDate"),
+                IsOsComponentRaw = GetStringValue(subKey, "IsOsComponent")
             });
         }
     }
@@ -151,6 +156,22 @@ public static class AmcacheParser
         }
 
         return value.ValueData?.ToString() ?? string.Empty;
+    }
+
+    /// <summary>
+    /// The SHA1 in a <c>FileId</c> value ("0000" + 40 hex digits), lower-case, or empty when it does not hold one.
+    /// </summary>
+    internal static string Sha1FromFileId(string fileId)
+    {
+        var id = fileId.Trim();
+        if (id.Length != 44 || !id.StartsWith("0000", StringComparison.Ordinal))
+            return string.Empty;
+        for (var i = 4; i < id.Length; i++)
+        {
+            if (!Uri.IsHexDigit(id[i]))
+                return string.Empty;
+        }
+        return id[4..].ToLowerInvariant();
     }
 
     /// <summary>

@@ -88,6 +88,20 @@ public class CollectionTrustAssessorTests
     }
 
     [Fact]
+    public void MftReferencesNotBundledByDesign_StayGreen_AndAreNamed()
+    {
+        const string manifest = """
+        { "complete": true, "collectionSummary": { "failedEvidenceReferenceCount": 0, "skippedEvidenceReferenceCount": 0, "notBundledEvidenceReferenceCount": 83 } }
+        """;
+
+        var signal = Signal(CollectionTrustAssessor.AssessManifestJson(manifest), "Raw artifact copy");
+
+        Assert.Equal(CollectionTrustLevel.Green, signal.Level);
+        Assert.Contains("83", signal.Detail);
+        Assert.Contains("$MFT", signal.Detail);
+    }
+
+    [Fact]
     public void EtwDrops_AreAmber_ButUiBackpressureNotedAsNonDataLoss()
     {
         const string manifest = """

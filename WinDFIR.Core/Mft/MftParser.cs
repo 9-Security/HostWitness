@@ -13,6 +13,7 @@ public static class MftParser
     private const uint FileSignature = 0x454C4946; // "FILE" in little-endian
     private const int UsaOffsetInRecord = 0x04;
     private const int UsaCountInRecord = 0x06;
+    private const int SequenceNumberOffsetInRecord = 0x10;
     private const int FirstAttributeOffsetInRecord = 0x14;
     private const int FlagsOffsetInRecord = 0x16;
     private const int UsedSizeOffsetInRecord = 0x18;
@@ -29,6 +30,8 @@ public static class MftParser
     private const int FileNameOffsetInContent = 0x42;
     private const int FileFlagsOffsetInFileNameContent = 0x38;
     private const uint FileDirectoryFlag = 0x10;
+    private const uint FileNameIndexPresentFlag = 0x1000_0000; // $FILE_NAME flags: the record holds a directory index
+    private const ushort RecordIsDirectoryFlag = 0x02;
     private const int FiletimeSize = 8;
     private const int ParentDirectoryOffsetInFileName = 0x00;
     private const int CreationTimeOffsetInFileName = 0x08;
@@ -135,6 +138,7 @@ public static class MftParser
         DateTime? createdUtc = null;
         DateTime? modifiedUtc = null;
         long? parentRecordIndex = null;
+        int? parentSequenceNumber = null;
         DateTime? createdUtcFn = null;
         DateTime? modifiedUtcFn = null;
 
@@ -161,7 +165,7 @@ public static class MftParser
                     }
                 }
                 else if (attrType == AttributeTypeFileName &&
-                         TryParseFileNameAttribute(record, contentStart, contentLength, out var parsedName, out var namespaceId, out var parsedParentRecordIndex, out var parsedCreatedUtcFn, out var parsedModifiedUtcFn, out var parsedIsDirectory))
+                         TryParseFileNameAttribute(record, contentStart, contentLength, out var parsedName, out var namespaceId, out var parsedParentRecordIndex, out var parsedParentSequence, out var parsedCreatedUtcFn, out var parsedModifiedUtcFn, out var parsedIsDirectory))
                 {
                     int score = GetFileNameNamespaceScore(namespaceId);
                     if (score >= bestFileNameScore)
@@ -169,6 +173,7 @@ public static class MftParser
                         bestFileNameScore = score;
                         fileName = parsedName;
                         parentRecordIndex = parsedParentRecordIndex;
+                        parentSequenceNumber = parsedParentSequence;
                         createdUtcFn = parsedCreatedUtcFn;
                         modifiedUtcFn = parsedModifiedUtcFn;
                         isDirectory = parsedIsDirectory;
@@ -182,6 +187,8 @@ public static class MftParser
         if (string.IsNullOrWhiteSpace(fileName))
             return false;
 
+        // The record header says so authoritatively; $FILE_NAME flags are a copy that can lag behind.
+        isDirectory |= (flags & RecordIsDirectoryFlag) != 0;
         bool timeStompSuspect = IsTimeStompSuspect(createdUtc, modifiedUtc, createdUtcFn, modifiedUtcFn);
         entry = new MftEntry
         {
@@ -195,7 +202,9 @@ public static class MftParser
             ModifiedUtcFn = modifiedUtcFn,
             TimeStompSuspect = timeStompSuspect,
             IsInUse = isInUse,
-            IsDirectory = isDirectory
+            IsDirectory = isDirectory,
+            SequenceNumber = BitConverter.ToUInt16(record, SequenceNumberOffsetInRecord),
+            ParentSequenceNumber = parentSequenceNumber
         };
         return true;
     }
@@ -274,6 +283,7 @@ public static class MftParser
         out string? fileName,
         out byte namespaceId,
         out long? parentRecordIndex,
+        out int? parentSequenceNumber,
         out DateTime? createdUtcFn,
         out DateTime? modifiedUtcFn,
         out bool isDirectory)
@@ -281,6 +291,7 @@ public static class MftParser
         fileName = null;
         namespaceId = 0;
         parentRecordIndex = null;
+        parentSequenceNumber = null;
         createdUtcFn = null;
         modifiedUtcFn = null;
         isDirectory = false;
@@ -293,6 +304,7 @@ public static class MftParser
 
         long parentRef = BitConverter.ToInt64(record, contentStart + ParentDirectoryOffsetInFileName);
         parentRecordIndex = parentRef & ParentRecordMask;
+        parentSequenceNumber = (int)((ulong)parentRef >> 48);
         createdUtcFn = ReadFileTimeUtc(record, contentStart + CreationTimeOffsetInFileName);
         modifiedUtcFn = ReadFileTimeUtc(record, contentStart + ModifiedTimeOffsetInFileName);
 
@@ -319,7 +331,7 @@ public static class MftParser
         if (contentStart + FileFlagsOffsetInFileNameContent + 4 <= record.Length)
         {
             uint fileFlags = BitConverter.ToUInt32(record, contentStart + FileFlagsOffsetInFileNameContent);
-            isDirectory = (fileFlags & FileDirectoryFlag) != 0;
+            isDirectory = (fileFlags & (FileDirectoryFlag | FileNameIndexPresentFlag)) != 0;
         }
 
         fileName = decodedName;

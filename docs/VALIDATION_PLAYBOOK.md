@@ -42,7 +42,10 @@ For every parser, feed: truncated files, zeroed files, wrong-size records, corru
 - `Validation/SrumDifferentialTests` — Network Data Usage vs SrumECmd at scale (count + ≥98% row multiset).
 - `Validation/JumpListDifferentialTests` — DestList vs JLECmd across all files (≥95% entry coverage, ≥80% path agreement).
 - `Validation/PositiveDetectionTests` — planted-bad fires for PowerShell/ScheduledTask/WMI/BITS/cross-source.
+- `Validation/MftStagingDifferentialTests`: the MFT staging scan against MFTECmd on a whole real `$MFT`, keyed by entry and sequence number. The same staged files with the same paths, deleted ones included (exact on a 2.4 GB sample).
+- `AmcacheProviderTests` (real sample): Amcache with its transaction logs replayed, against AmcacheParser. Every SHA1 it reports is found, except those it recovered from deleted keys. Extra entries must be orphans (a `ProgramId` naming no program). Without the logs, the newest entries are missing.
+- `HiveLoaderTests`: the replay is in memory (the evidence hashes do not change). A dirty hive without logs is reported, and a garbage log falls back to the primary file.
 - `CrossSourceRealHiveTests`, `SrumParserGroundTruthTests`, `BitsParserTests` (real-sample, gated on presence).
 - `SigmaRegressionTests` — SigmaHQ's own regression corpus: each real `.evtx` goes through the offline `EventLogProvider` and the Sigma engine and must trigger its rule with the expected match count (187/187 at r2026-07-01; four samples whose official count undercounts are listed as lower bounds after manual verification). Gated on `HOSTWITNESS_SIGMAHQ_DIR` pointing at a SigmaHQ checkout (use a Windows path). `HostWitness.Agent --sigma-check=<rules dir>` checks that a rule tree loads (2,395 / 2,403 SigmaHQ Windows rules; the rest are EDR-only categories).
 
-All sample-dependent tests are **gated on file presence**, so the suite stays green on machines without the corpus. Drop a corpus in and they activate.
+All sample-dependent tests are **gated on file presence**, so the suite stays green on machines without the corpus. To activate them, set `HOSTWITNESS_KAPE_DIR` to a KAPE output folder (with `KAPE_Extracted\C\...` and the EZ-tools CSVs under `KAPE_Analysis\...`), and `HOSTWITNESS_SIGMAHQ_DIR` for the Sigma corpus.

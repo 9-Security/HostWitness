@@ -480,7 +480,10 @@ public static class CollectionTrustAssessor
                 : "Artifact copy reported incomplete; some evidence references have no bundled raw file.";
             return Amber("Raw artifact copy", detail);
         }
-        return Green("Raw artifact copy", "All referenced raw artifacts copied into the bundle.");
+        var notBundled = GetInt64(summary, "notBundledEvidenceReferenceCount") ?? 0;
+        return Green("Raw artifact copy", notBundled > 0
+            ? $"All bundled raw artifacts copied. {notBundled:N0} reference(s) to a whole $MFT are not bundled by design; keep the original collection."
+            : "All referenced raw artifacts copied into the bundle.");
     }
 
     private static CollectionTrustSignal BuildVssArtifactSignal(JsonElement? summary)

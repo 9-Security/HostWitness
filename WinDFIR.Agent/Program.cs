@@ -34,7 +34,7 @@ namespace WinDFIR.Agent;
 /// Detection events in the snapshot), or --sigma=&lt;dir&gt;[,&lt;dir&gt;] to add rule folders. --sigma-check=&lt;dir&gt;
 /// only validates a rule folder and exits without collecting.
 ///
-/// Offline files (--evtx, --srum, --bits, --wmi) are parsed to the end even when that takes longer than the
+/// Offline sources (--evtx, --srum, --bits, --wmi, --amcache, --mft) are parsed to the end even when that takes longer than the
 /// collection seconds; --offline-timeout=&lt;seconds&gt; (default 1800, 0 = no limit) bounds the wait. They are checked
 /// before collection starts (exit 1 when one is missing or unreadable). The result for every file is listed under
 /// <c>offlineSources</c> in the manifest and reported by the collection trust check.
@@ -44,7 +44,7 @@ namespace WinDFIR.Agent;
 ///
 /// Exit codes: 0 = success, 1 = invalid arguments or export/general failure, 2 = provider stop failure, 3 = repository publish failure,
 /// 4 = --sigma-check found rules that cannot be loaded, 5 = snapshot exported (and published, if requested) but bounded
-/// evidence is incomplete: a --evtx/--srum/--bits/--wmi file failed, was not reached, or hit --offline-timeout, or the
+/// evidence is incomplete: a --evtx/--srum/--bits/--wmi/--amcache/--mft source failed, was not reached, or hit --offline-timeout, or the
 /// live event log read was stopped by --offline-timeout before every channel was read.
 /// </summary>
 internal static class Program
@@ -108,7 +108,7 @@ internal static class Program
         var exporter = new SnapshotExporter { UseVssSnapshots = true };
 
         // Check offline files before collecting, so a wrong path or locked file fails now rather than after the run.
-        var offlineProblems = OfflineSourcePreflight.Check(evtxFiles, srumFiles, bitsFiles, wmiFiles);
+        var offlineProblems = OfflineSourcePreflight.Check(evtxFiles, srumFiles, bitsFiles, wmiFiles, options.AmcacheFiles, options.MftFiles);
         if (offlineProblems.Count > 0)
         {
             Console.Error.WriteLine("Offline source check failed; collection not started:");
@@ -117,7 +117,7 @@ internal static class Program
             return 1;
         }
 
-        var providers = BuildProviders(settings, enableEtw, providerFilter, evtxFiles, srumFiles, bitsFiles, wmiFiles);
+        var providers = BuildProviders(settings, options);
         _ = CollectionWarnings.SnapshotAndClear();
 
         using var cts = new CancellationTokenSource();
@@ -441,8 +441,10 @@ internal static class Program
         return filter.Contains(key);
     }
 
-    private static List<IProvider> BuildProviders(HostWitnessSettings settings, bool enableEtw, HashSet<string>? providerFilter, List<string>? evtxFiles = null, List<string>? srumFiles = null, List<string>? bitsFiles = null, List<string>? wmiFiles = null)
+    private static List<IProvider> BuildProviders(HostWitnessSettings settings, AgentOptions options)
     {
+        var (enableEtw, providerFilter, evtxFiles, srumFiles, bitsFiles, wmiFiles) =
+            (options.EnableEtw, options.ProviderFilter, options.EvtxFiles, options.SrumFiles, options.BitsFiles, options.WmiFiles);
         var providers = new List<IProvider>();
         var hasOfflineEvtx = evtxFiles != null && evtxFiles.Count > 0;
         var hasSrum = srumFiles != null && srumFiles.Count > 0;
@@ -482,6 +484,25 @@ internal static class Program
             providers.Add(new StartupFolderProvider());
         if (IncludeProvider("Motw", providerFilter))
             providers.Add(new MotwProvider());
+        // --amcache implies Amcache: the collected hive(s) are read instead of this host's.
+        if (IncludeProvider("Amcache", providerFilter) || options.AmcacheFiles.Count > 0)
+        {
+            var amcacheProvider = new AmcacheProvider();
+            foreach (var file in options.AmcacheFiles)
+                amcacheProvider.AddHive(file);
+            amcacheProvider.SetSnapshotService(new VssSnapshotService());
+            providers.Add(amcacheProvider);
+        }
+        // MFT scanning is opt-in only: a whole-volume read is slow, so it never runs without --mft.
+        if (options.MftFiles.Count > 0 || options.MftVolumes.Count > 0)
+        {
+            var mftProvider = new MftStagingProvider();
+            foreach (var file in options.MftFiles)
+                mftProvider.AddMftFile(file);
+            foreach (var volume in options.MftVolumes)
+                mftProvider.AddLiveVolume(volume);
+            providers.Add(mftProvider);
+        }
         // SRUM is opt-in (high-volume historical data); --srum supplies the database path(s).
         if (hasSrum)
         {

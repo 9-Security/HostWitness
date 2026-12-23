@@ -19,6 +19,7 @@
 | §11 Agent 離線 `--evtx` 受採集計時器截斷 | ✅ 已修正（2026-12-05）：離線檔解析到底、不受 20,000 筆上限、採集前檢查、逐檔結果記入 manifest 與 trust |
 | §12 Live 事件記錄讀取最舊的 20,000 筆 | ✅ 已修正（2026-12-05）：改讀最新 20,000 筆，涵蓋範圍記入 manifest 與 trust |
 | §13 Agent 遠端部署實機驗證 | ⏳ 採集 SOP（`多主機採集SOP.md`）與實驗環境腳本（`scripts/lab/`）已備妥；尚未在 Win10／Win11／Server 實機跑過 |
+| §14 Amcache／MFT 進索引的已知缺口 | ⏸ 刻意未做：Amcache 刪除機碼、`$ATTRIBUTE_LIST` 檔名、即時 Amcache 多一次 VSS |
 | `ShellExecute`／`Process.Start` hardening | ✅ 全部集中於 `ShellLaunchHelper`（UI 內已無其他 `Process.Start` 呼叫處） |
 
 ---
@@ -274,6 +275,17 @@
 
 ---
 
+## 14. Amcache／MFT 進事件索引的已知缺口（⏸ 刻意未做，2026-12-23）
+
+- **Amcache 刪除機碼**：AmcacheParser 會從 free cell 救回已刪除的機碼（例如更新前舊版程式的紀錄），我們只讀現存機碼；真實樣本上是 2,324 個 SHA1 中的 2 個。要做的話，用 `RegistryHive.RecoverDeleted` 另外產生低信心事件，並且要和重播後的 hive 一起驗證。
+- **MFT `$ATTRIBUTE_LIST`**：檔名只存在 extension record 的檔案，`MftParser` 讀不到（也就沒有 `MftEntry`）。在真實樣本上和 MFTECmd 比對沒有差異，但檔案極多的資料夾或高度碎片化的檔案可能遇到。
+- **即時 Amcache 多一次 VSS**：`AmcacheProvider` 與 `OfflineHiveRegistryProvider` 各自建立 VSS snapshot，每次即時採集會多花幾秒。之後可以改成兩者共用同一個 snapshot context。
+- **live 讀取的 `$MFT` 本身碎片化**：如果 `$MFT` 自己的 run list 有一部分記在 `$ATTRIBUTE_LIST` 裡，`OpenMftStream` 只會讀到 record 0 列出的部分。目前會發警告，並標示缺少的位元組數，但不會補讀。
+- **UI 沒有取消鈕**：MFT 掃描已經可以用 token 中止，Agent 也受 `--offline-timeout` 限制，但 UI 的 File ▸ Load／Scan Live MFT 還沒有取消鈕，掃描期間只能等它跑完。
+- **其他磁碟的暫存區**：Desktop／Downloads 被重新導向到別的磁碟時，必須另外指定該磁碟（`--mft=D:`）；目前不會自動依使用者 shell folder 設定找出來。
+
+---
+
 ## 已完成項目（保留紀錄）
 
 - **ShellExecute／`Process.Start` hardening**：`WinDFIR.UI.Services.ShellLaunchHelper` 為唯一入口 — Settings 說明連結走 `TryOpenRegistryHelpLink`（僅應用程式目錄內既有檔案或 `http`／`https`），Process 檢視「開啟目錄」走 `TryRevealPathInExplorer`（僅已存在的本機檔案或資料夾）；失敗時 `Debug.WriteLine` + `MessageBox`。新增呼叫處請改走此 helper。
@@ -292,4 +304,4 @@
 
 ---
 
-**文件更新**：2026-12-23（新增 §13 遠端部署實機驗證；§7 建議 4 由已移除的 `待修復問題記錄.md` 移入）；2026-12-06（§6 第一階段：移除多餘空行、依功能拆成 partial 檔、合併四個離線載入處理）；2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-23（新增 §14 Amcache／MFT 進索引的已知缺口）；2026-12-23（新增 §13 遠端部署實機驗證；§7 建議 4 由已移除的 `待修復問題記錄.md` 移入）；2026-12-06（§6 第一階段：移除多餘空行、依功能拆成 partial 檔、合併四個離線載入處理）；2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）

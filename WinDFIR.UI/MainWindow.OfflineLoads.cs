@@ -121,6 +121,68 @@ public partial class MainWindow
             refreshEventLogView: false,
             (_, added) => $"Parsed BITS database; added {added} record(s) to the current session (download URLs/paths recovered, tagged Mode=Offline).");
 
+    private async void LoadAmcacheMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await LoadOfflineSourceAsync(
+            "Load Amcache", "Load Amcache failed",
+            new OpenFileDialog
+            {
+                Title = "Load Amcache hive (Amcache.hve)",
+                Filter = "Amcache hive (Amcache.hve)|Amcache.hve|Registry hive (*.hve)|*.hve|All files (*.*)|*.*",
+                FileName = "Amcache.hve",
+                CheckFileExists = true
+            },
+            files =>
+            {
+                var provider = new AmcacheProvider();
+                provider.AddHive(files[0]);
+                return (provider, provider.RunToCompletionAsync);
+            },
+            refreshEventLogView: false,
+            (_, added) => $"Parsed Amcache hive; added {added} entr(ies) to the current session (inventoried files and installed programs, tagged Mode=Offline, Parser=Amcache).\n\nAn Amcache entry shows Windows saw the file; it is not proof that it ran.");
+
+    private async void LoadMftMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await LoadOfflineSourceAsync(
+            "Load MFT", "Load MFT failed",
+            new OpenFileDialog
+            {
+                Title = "Load a collected $MFT (staged executables and scripts)",
+                Filter = "MFT ($MFT)|$MFT|All files (*.*)|*.*",
+                FileName = "$MFT",
+                CheckFileExists = true
+            },
+            files =>
+            {
+                var provider = new MftStagingProvider();
+                provider.AddMftFile(files[0]);
+                return (provider, provider.RunToCompletionAsync);
+            },
+            refreshEventLogView: false,
+            (_, added) => MftLoadedMessage(added));
+
+    private async void ScanLiveMftMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var drive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\') ?? "C:";
+        if (MessageBox.Show(
+                $"Read the whole $MFT of {drive} raw and add the executables and scripts in staging folders to the session?\n\n"
+                + "Needs Administrator rights. A large volume takes a minute or more.",
+                "Scan live MFT", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+        await RunOfflineSourceAsync(
+            "Scan live MFT", "Scan live MFT failed", new[] { drive },
+            sources =>
+            {
+                var provider = new MftStagingProvider();
+                provider.AddLiveVolume(sources[0][0]);
+                return (provider, provider.RunToCompletionAsync);
+            },
+            refreshEventLogView: false,
+            (_, added) => MftLoadedMessage(added));
+    }
+
+    private static string MftLoadedMessage(int added) =>
+        $"Added {added} executable/script file(s) found in staging folders (Temp, Downloads, Desktop, Users\\Public, Recycle Bin, PerfLogs, Windows\\Tasks, Windows\\Debug) to the current session (Parser=MFT), deleted files included.\n\n"
+        + "The full file table is in the MFT tab. A file in a staging folder is a lead, not proof that it ran.";
+
     private async void LoadWmiMenuItem_Click(object sender, RoutedEventArgs e) =>
         await LoadOfflineSourceAsync(
             "Load WMI", "Load WMI failed",
@@ -157,19 +219,26 @@ public partial class MainWindow
         bool refreshEventLogView,
         Func<int, int, string> successMessage)
     {
+        if (_isLongOpRunning || dialog.ShowDialog() != true || dialog.FileNames.Length == 0)
+            return;
+        await RunOfflineSourceAsync(caption, failureLogMessage, dialog.FileNames, createProvider, refreshEventLogView, successMessage);
+    }
+
+    /// <summary>Runs an offline source to the end, adds its events to the session and reports per-source results.</summary>
+    private async Task RunOfflineSourceAsync(
+        string caption,
+        string failureLogMessage,
+        string[] files,
+        Func<string[], (IOfflineSourceProvider Provider, Func<CancellationToken, Task> Run)> createProvider,
+        bool refreshEventLogView,
+        Func<int, int, string> successMessage)
+    {
         if (_isLongOpRunning)
             return;
         _isLongOpRunning = true;
 
         try
         {
-            if (dialog.ShowDialog() != true)
-                return;
-
-            var files = dialog.FileNames;
-            if (files.Length == 0)
-                return;
-
             Mouse.OverrideCursor = Cursors.Wait;
 
             var added = 0;

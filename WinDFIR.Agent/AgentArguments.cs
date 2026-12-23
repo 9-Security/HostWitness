@@ -18,6 +18,11 @@ internal sealed class AgentOptions
     public List<string> SrumFiles { get; } = new();
     public List<string> BitsFiles { get; } = new();
     public List<string> WmiFiles { get; } = new();
+    public List<string> AmcacheFiles { get; } = new();
+    /// <summary>Collected $MFT files to scan for staged executables and scripts.</summary>
+    public List<string> MftFiles { get; } = new();
+    /// <summary>Live volumes (drive letters) whose $MFT is read raw and scanned the same way.</summary>
+    public List<char> MftVolumes { get; } = new();
     public string? RepoPath { get; set; }
     public string? RepoToken { get; set; }
     public bool RepoAllowPlaintext { get; set; }
@@ -42,7 +47,7 @@ internal static class AgentArguments
     public static readonly IReadOnlyList<string> ProviderKeys = new[]
     {
         "Process", "Service", "ProcessCrossCheck", "Net", "EventLog", "RecentLnk", "JumpList", "BrowserHistory",
-        "ScheduledTask", "PowerShellHistory", "StartupFolder", "Motw", "Registry", "OfflineHive", "ETW"
+        "ScheduledTask", "PowerShellHistory", "StartupFolder", "Motw", "Amcache", "Registry", "OfflineHive", "ETW"
     };
 
     private static readonly string[] HelpTokens = { "--help", "-h", "-?", "/?" };
@@ -50,7 +55,7 @@ internal static class AgentArguments
     /// <summary>Options that take a value; given without <c>=value</c> they get a specific message.</summary>
     private static readonly string[] ValueOptions =
     {
-        "--providers", "--evtx", "--srum", "--bits", "--wmi", "--repo", "--repo-token", "--repo-token-file",
+        "--providers", "--evtx", "--srum", "--bits", "--wmi", "--amcache", "--mft", "--repo", "--repo-token", "--repo-token-file",
         "--offline-timeout", "--sigma-check"
     };
 
@@ -67,11 +72,14 @@ internal static class AgentArguments
           --etw                          also run the ETW monitor
           --providers=<name,...>         run only these providers: Process, Service, ProcessCrossCheck, Net,
                                          EventLog, RecentLnk, JumpList, BrowserHistory, ScheduledTask,
-                                         PowerShellHistory, StartupFolder, Motw, Registry, OfflineHive, ETW
+                                         PowerShellHistory, StartupFolder, Motw, Amcache, Registry, OfflineHive, ETW
           --evtx=<file,...>              read exported .evtx files instead of the live event logs
           --srum=<file,...>              parse SRUDB.dat copies
           --bits=<file,...>              parse qmgr.db copies (not in the same run as --srum)
           --wmi=<file,...>               parse OBJECTS.DATA copies
+          --amcache=<file,...>           read collected Amcache.hve copies instead of this host's
+          --mft=<file or X:,...>         list executables/scripts in staging folders (Temp, Downloads, ...)
+                                         from a collected $MFT, or from a live volume such as C: (admin)
           --offline-timeout=<seconds>    wait at most this long for offline files (default 1800, 0 = no limit)
           --repo=<folder or https URL>   publish the finished bundle to a case repository
           --repo-token-file=<file>       intake token for an https repository (or set HOSTWITNESS_INTAKE_TOKEN)
@@ -189,6 +197,18 @@ internal static class AgentArguments
             case "--wmi":
                 options.WmiFiles.AddRange(List(name, value));
                 return;
+            case "--amcache":
+                options.AmcacheFiles.AddRange(List(name, value));
+                return;
+            case "--mft":
+                foreach (var item in List(name, value))
+                {
+                    if (IsDriveLetter(item))
+                        options.MftVolumes.Add(char.ToUpperInvariant(item[0]));
+                    else
+                        options.MftFiles.Add(item);
+                }
+                return;
             case "--repo":
                 options.RepoPath = NonEmpty(name, value);
                 return;
@@ -219,6 +239,10 @@ internal static class AgentArguments
 
     private static string NonEmpty(string name, string value) =>
         value.Length > 0 ? value : throw new ArgumentException($"Option {name} needs a value: {name}=<value>.");
+
+    /// <summary>"C:" or "C:\" names a volume; anything else is a file path.</summary>
+    private static bool IsDriveLetter(string item) =>
+        item.Length is 2 or 3 && char.IsAsciiLetter(item[0]) && item[1] == ':' && (item.Length == 2 || item[2] == '\\');
 
     private static string[] List(string name, string value)
     {

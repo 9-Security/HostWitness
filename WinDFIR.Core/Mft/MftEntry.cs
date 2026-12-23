@@ -40,4 +40,10 @@ public record MftEntry
 
     /// <summary>True if the entry is a directory (from $FILE_NAME file flags).</summary>
     public bool IsDirectory { get; init; }
+
+    /// <summary>Record sequence number: bumped each time the record is reused for another file.</summary>
+    public int SequenceNumber { get; init; }
+
+    /// <summary>Sequence number the $FILE_NAME parent reference expects; a mismatch means the parent record was reused.</summary>
+    public int? ParentSequenceNumber { get; init; }
 }

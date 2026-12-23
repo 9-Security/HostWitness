@@ -13,11 +13,24 @@ internal static class CsvGroundTruth
     public static List<Dictionary<string, string>> Read(string path)
     {
         var rows = new List<Dictionary<string, string>>();
+        foreach (var (headers, fields) in Stream(path))
+        {
+            var row = new Dictionary<string, string>(headers.Count, System.StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < headers.Count && i < fields.Count; i++)
+                row[headers[i]] = fields[i];
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    /// <summary>Header and fields of each row, one row at a time (for CSVs too large to hold as dictionaries).</summary>
+    public static IEnumerable<(List<string> Headers, List<string> Fields)> Stream(string path)
+    {
         using var reader = new StreamReader(path, Encoding.UTF8);
 
         var headerLine = reader.ReadLine();
         if (headerLine == null)
-            return rows;
+            yield break;
         var headers = SplitCsvLine(headerLine);
         if (headers.Count > 0)
             headers[0] = headers[0].TrimStart('﻿'); // strip BOM on first column
@@ -25,15 +38,9 @@ internal static class CsvGroundTruth
         string? line;
         while ((line = reader.ReadLine()) != null)
         {
-            if (line.Length == 0)
-                continue;
-            var fields = SplitCsvLine(line);
-            var row = new Dictionary<string, string>(headers.Count, System.StringComparer.OrdinalIgnoreCase);
-            for (var i = 0; i < headers.Count && i < fields.Count; i++)
-                row[headers[i]] = fields[i];
-            rows.Add(row);
+            if (line.Length > 0)
+                yield return (headers, SplitCsvLine(line));
         }
-        return rows;
     }
 
     private static List<string> SplitCsvLine(string line)

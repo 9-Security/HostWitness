@@ -12,6 +12,17 @@ namespace WinDFIR.Core.IO;
 /// </summary>
 public static class RawDiskReader
 {
+    /// <summary>
+    /// Result of <see cref="OpenMftStream(char)"/>: the stream (null on failure), record size, $MFT logical size, and
+    /// how many of those bytes record 0's run list covers. Less than the logical size means the rest of the table is
+    /// described elsewhere (an <c>$ATTRIBUTE_LIST</c> on a heavily fragmented $MFT) and will not be read.
+    /// </summary>
+    public sealed record MftStreamOpenResult(Stream? Stream, int RecordSize, long LogicalSizeBytes, string? FailureReason, long RunBytes = 0)
+    {
+        /// <summary>The run list stops before the end of the table.</summary>
+        public bool RunsIncomplete => Stream is not null && RunBytes < LogicalSizeBytes;
+    }
+
     public readonly record struct MftReadResult(
         byte[]? Bytes,
         int RecordSize,
@@ -309,29 +320,50 @@ public static class RawDiskReader
 
     private static MftReadResult ReadMftFromStreamDetailed(Stream stream, long volumeStartOffsetBytes)
     {
-        if (!stream.CanRead || !stream.CanSeek)
-            return new MftReadResult(null, 1024, "The raw stream must support reading and seeking.");
+        if (!TryReadNtfsGeometry(stream, volumeStartOffsetBytes, out var geometry, out var failure))
+            return new MftReadResult(null, geometry.RecordSize, failure);
 
-        if (volumeStartOffsetBytes < 0)
-            return new MftReadResult(null, 1024, "The volume start offset cannot be negative.");
+        return ReadMftFromRunsDetailed(stream, geometry.MftOffsetBytes, geometry.RecordSize, geometry.BytesPerSector, geometry.ClusterSize, volumeStartOffsetBytes);
+    }
+
+    /// <summary><see cref="VolumeBytes"/> is 0 when the boot sector does not give the volume size.</summary>
+    private readonly record struct NtfsGeometry(int BytesPerSector, int ClusterSize, int RecordSize, long MftOffsetBytes, long VolumeBytes = 0);
+
+    /// <summary>Reads the NTFS boot sector at <paramref name="volumeStartOffsetBytes"/>: sector, cluster and record sizes and where $MFT starts.</summary>
+    private static bool TryReadNtfsGeometry(Stream stream, long volumeStartOffsetBytes, out NtfsGeometry geometry, out string? failureReason)
+    {
+        geometry = new NtfsGeometry(0, 0, 1024, 0);
+        failureReason = null;
+        if (!stream.CanRead || !stream.CanSeek)
+            failureReason = "The raw stream must support reading and seeking.";
+        else if (volumeStartOffsetBytes < 0)
+            failureReason = "The volume start offset cannot be negative.";
+        if (failureReason is not null)
+            return false;
 
         var boot = new byte[(int)SectorSize];
         stream.Seek(volumeStartOffsetBytes, SeekOrigin.Begin);
         if (ReadExactly(stream, boot, 0, boot.Length) != boot.Length)
-            return new MftReadResult(null, 1024, "Unable to read the NTFS boot sector.");
-
-        if (!IsNtfsBootSector(boot))
-            return new MftReadResult(null, 1024, "Selected source is not an NTFS volume.");
+            failureReason = "Unable to read the NTFS boot sector.";
+        else if (!IsNtfsBootSector(boot))
+            failureReason = "Selected source is not an NTFS volume.";
+        if (failureReason is not null)
+            return false;
 
         ushort bytesPerSector = BitConverter.ToUInt16(boot, 0x0B);
         byte sectorsPerCluster = boot[0x0D];
         long mftLcn = BitConverter.ToInt64(boot, 0x30);
-
         if (bytesPerSector == 0 || sectorsPerCluster == 0)
-            return new MftReadResult(null, 1024, "The NTFS boot sector contains invalid geometry.");
+        {
+            failureReason = "The NTFS boot sector contains invalid geometry.";
+            return false;
+        }
 
         int clusterSize = bytesPerSector * sectorsPerCluster;
         int mftRecordSize = ParseMftRecordSizeFromBoot(boot);
+        long totalSectors = BitConverter.ToInt64(boot, 0x28);
+        long volumeBytes = totalSectors > 0 && totalSectors <= long.MaxValue / bytesPerSector ? totalSectors * bytesPerSector : 0;
+        geometry = new NtfsGeometry(bytesPerSector, clusterSize, mftRecordSize, 0, volumeBytes);
 
         long mftOffsetBytes;
         try
@@ -340,13 +372,117 @@ public static class RawDiskReader
         }
         catch (OverflowException)
         {
-            return new MftReadResult(null, mftRecordSize, "The calculated $MFT offset overflowed.");
+            failureReason = "The calculated $MFT offset overflowed.";
+            return false;
         }
 
         if (mftOffsetBytes < volumeStartOffsetBytes)
-            return new MftReadResult(null, mftRecordSize, "The calculated $MFT offset is invalid.");
+        {
+            failureReason = "The calculated $MFT offset is invalid.";
+            return false;
+        }
 
-        return ReadMftFromRunsDetailed(stream, mftOffsetBytes, mftRecordSize, bytesPerSector, clusterSize, volumeStartOffsetBytes);
+        geometry = geometry with { MftOffsetBytes = mftOffsetBytes };
+        return true;
+    }
+
+    /// <summary>
+    /// Opens the whole <c>$MFT</c> of a mounted NTFS volume as a forward-only stream over its data runs, with no size
+    /// cap (unlike <see cref="ReadMftFromVolumeDetailed"/>). Needs administrator rights. The caller disposes the stream.
+    /// The volume is live, so records changing during the read may be inconsistent.
+    /// </summary>
+    public static MftStreamOpenResult OpenMftStream(char driveLetter)
+    {
+        var letter = char.ToUpperInvariant(driveLetter);
+        if (letter < 'A' || letter > 'Z')
+            return new MftStreamOpenResult(null, 1024, 0, "Invalid drive letter.");
+
+        var path = $@"\\.\{letter}:";
+        FileStream volume;
+        try
+        {
+            volume = OpenReadOnlyDeviceStream(path);
+        }
+        catch (IOException ex)
+        {
+            return new MftStreamOpenResult(null, 1024, 0, $"Unable to open live volume {path} (needs Administrator): {ex.Message}");
+        }
+
+        try
+        {
+            var opened = OpenMftStream(volume);
+            if (opened.Stream is null)
+                volume.Dispose();
+            return opened;
+        }
+        catch
+        {
+            volume.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The <c>$MFT</c> of the NTFS volume in <paramref name="volume"/> as a stream that owns <paramref name="volume"/>.</summary>
+    internal static MftStreamOpenResult OpenMftStream(Stream volume)
+    {
+        if (!TryReadNtfsGeometry(volume, 0, out var geometry, out var failure))
+            return new MftStreamOpenResult(null, geometry.RecordSize, 0, failure);
+
+        var record0 = new byte[geometry.RecordSize];
+        volume.Seek(geometry.MftOffsetBytes, SeekOrigin.Begin);
+        if (ReadExactly(volume, record0, 0, record0.Length) != record0.Length)
+            return new MftStreamOpenResult(null, geometry.RecordSize, 0, "Unable to read MFT record 0 from the raw source.");
+        if (!TryExtractMftDataRuns(record0, geometry.BytesPerSector, geometry.ClusterSize, out var runs, out var logicalSize, out failure))
+            return new MftStreamOpenResult(null, geometry.RecordSize, 0, failure);
+        if (logicalSize <= 0)
+            return new MftStreamOpenResult(null, geometry.RecordSize, 0, "$MFT logical size is empty.");
+
+        var volumeBytes = geometry.VolumeBytes > 0 ? geometry.VolumeBytes : TryGetStreamLength(volume) ?? 0;
+        if (!TryValidateMftRuns(runs, logicalSize, volumeBytes, out var runBytes, out failure))
+            return new MftStreamOpenResult(null, geometry.RecordSize, logicalSize, failure);
+
+        return new MftStreamOpenResult(new MftRunStream(volume, runs, logicalSize, ownsVolume: true), geometry.RecordSize, logicalSize, null, runBytes);
+    }
+
+    /// <summary>
+    /// Rejects a run list that could not describe a real $MFT, so a crafted record 0 cannot make the read endless or
+    /// read clusters twice: every run inside the volume, no two runs overlapping, the table no larger than the volume.
+    /// <paramref name="volumeBytes"/> of 0 (unknown size) skips the bounds checks but not the overlap check.
+    /// </summary>
+    internal static bool TryValidateMftRuns(IReadOnlyList<(long OffsetBytes, long LengthBytes)> runs, long logicalSize,
+        long volumeBytes, out long runBytes, out string? failureReason)
+    {
+        runBytes = 0;
+        failureReason = null;
+        if (volumeBytes > 0 && logicalSize > volumeBytes)
+        {
+            failureReason = $"$MFT logical size ({logicalSize:N0} bytes) is larger than the volume ({volumeBytes:N0} bytes).";
+            return false;
+        }
+
+        long previousEnd = -1;
+        foreach (var (offset, length) in runs.OrderBy(r => r.OffsetBytes))
+        {
+            long end;
+            try
+            {
+                end = checked(offset + length);
+                runBytes = checked(runBytes + length);
+            }
+            catch (OverflowException)
+            {
+                failureReason = "The $MFT run list overflowed.";
+                return false;
+            }
+            if (volumeBytes > 0 && end > volumeBytes)
+                failureReason = "An $MFT run ends past the end of the volume.";
+            else if (offset < previousEnd)
+                failureReason = "Two $MFT runs overlap.";
+            if (failureReason is not null)
+                return false;
+            previousEnd = end;
+        }
+        return true;
     }
 
 
