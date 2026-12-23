@@ -259,7 +259,7 @@ A linear run: parse arguments (output directory, collection seconds, `--provider
 
 ## 13. Known structural debt
 
-- **`MainWindow` code-behind is large (about 2,700 lines, split by feature into partial files: `MainWindow.Lifecycle/DetachedTabs/Collection/Snapshot/OfflineLoads/Tools/Sigma.cs`).** Provider orchestration, snapshot/session handling and publishing still live in the window's code-behind rather than in services or view models, so they cannot be unit-tested. New features should go into Core services or view models, not the window (the Sigma scan follows this: logic in `Core/Detection/Sigma`, UI glue in the `MainWindow.Sigma.cs` partial).
+- **`MainWindow` code-behind is large (about 3,000 lines, split by feature into partial files: `MainWindow.Lifecycle/DetachedTabs/Collection/Snapshot/OfflineLoads/Tools/Sigma.cs`).** Provider orchestration, snapshot/session handling and publishing still live in the window's code-behind rather than in services or view models, so they cannot be unit-tested. New features should go into Core services or view models, not the window (the Sigma scan follows this: logic in `Core/Detection/Sigma`, UI glue in the `MainWindow.Sigma.cs` partial).
 - **Live registry** (`RegistrySearchProvider`) mixes the .NET registry API with P/Invoke and is kept only as an opt-in, non-forensic inspector; whether to remove it in a major version is open.
 - **Obsolete `ActivityEvent` / `IActivityIndex` members** remain for compatibility and can be removed once no caller uses them.
 

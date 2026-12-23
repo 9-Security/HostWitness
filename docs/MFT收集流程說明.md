@@ -32,6 +32,17 @@
 - **舊時間戳保留**：1980 年前的 FILETIME 不會直接被清掉，`Time-stomp?` 仍會繼續比較 `$STANDARD_INFORMATION` 與 `$FILE_NAME`。
 - **Refresh 已移除**：為避免已載入結果消失或重跑，若要重讀來源請重新使用 `Load MFT file...` 或 `Load from Volumes...`。
 
+## 暫存區執行檔掃描（進事件索引）
+
+MFT 分頁列出整張檔案表；另一條路徑只把暫存區裡的執行檔與腳本送進事件索引和時間軸：
+- **File ▸ Load MFT (staged executables/scripts)...**：讀一個收集來的 `$MFT` 檔。
+- **File ▸ Scan Live MFT for Staged Files...**：以系統管理員權限沿 run list 串流讀取系統碟，沒有 100 MB 上限。
+- Agent：`--mft=<檔案或 X:>`。
+
+這條路徑用 `RawDiskReader.OpenMftStream`、`MftRunStream`、`MftStagingScanner` 與 `MftStagingProvider`，和 MFT 分頁的載入流程互相獨立。範圍、上限與已知誤判見 `LIMITATIONS.md` §29。
+
+另外，2026-12-23 修正了 `MftEntry.IsDirectory`：`$FILE_NAME` 的目錄旗標是 `0x10000000`，不是 `0x10`，現在也會參考記錄標頭的旗標 `0x02`。在這之前，MFT 分頁裡大部分資料夾的 IsDirectory 都顯示為 false。
+
 ## 實作位置
 
 - **磁碟機載入**：`WinDFIR.Core/IO/RawDiskReader.cs`（`ReadMftFromVolume`、`ReadMftFromVolumeViaBackupPrivilege`、`ReadMftFromVolumeViaVss`、`TryResolveVolumeToPhysicalDisk`）。

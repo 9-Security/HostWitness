@@ -14,14 +14,17 @@ HostWitness collects and correlates live and offline forensic artifacts on a sin
 
 - **Unified timeline** correlating live and offline artifacts, with filtering, time-range export (CSV/JSON), and time-zone display (Local/UTC).
 - **Live process & TCP views** (Procmon / TCPView style) with rich columns (parent, owner SID, integrity, image hash, Authenticode) and **drill-down** to a process's related file/registry/network events.
-- **Offline registry hive parsing** (SYSTEM / SOFTWARE / NTUSER / USRCLASS) including UserAssist, ShimCache/AppCompatCache, Amcache, and persistence keys; conservative coverage of BITS / WMI / SRUM subtrees.
-- **MFT** from live volumes (raw volume → backup privilege → VSS fallback) or an exported `$MFT`; **Prefetch** (versions 10–31, incl. Windows 11); **Jump List / DestList**; **Recent LNK**.
+- **Offline registry hive parsing** (SYSTEM / SOFTWARE / NTUSER / USRCLASS) including UserAssist, ShimCache/AppCompatCache, BAM/DAM last execution, and persistence keys. A hive that was not closed cleanly has its transaction logs (`.LOG1`/`.LOG2`) replayed in memory.
+- **Persistence and execution artifacts**: scheduled tasks (on-disk XML and the TaskCache registry), Startup folders, PowerShell (PSReadLine) history, Mark of the Web (`Zone.Identifier`), and file-based **SRUM**, **BITS** (`qmgr.db`) and **WMI** subscription (`OBJECTS.DATA`) parsers.
+- **MFT** from live volumes (raw volume → backup privilege → VSS fallback) or an exported `$MFT`; **Prefetch** (versions 10–31, incl. Windows 11); **Jump List / DestList**; **Recent LNK**; **Amcache**.
+- **Amcache and MFT staging files in the timeline** (on `main`, not yet in a release): Amcache file and program entries with SHA1, and executables or scripts that an MFT scan finds in staging folders (Temp, Downloads, Desktop, `Users\Public`, Recycle Bin, …), from a collected `$MFT` or a live volume.
 - **Event log collection** including common IR operational channels (PowerShell, WMI-Activity, Task Scheduler, Defender, Sysmon) when available.
 - **Sigma rule detection** with a native engine: 2,088 built-in SigmaHQ Windows rules plus your own rule folders; matches land in the timeline as `Detection` events with rule, author and source link. Validated against SigmaHQ's real `.evtx` regression samples.
+- **Correlation hunts**: a downloaded file that later ran (browser downloads, Mark of the Web, Sysmon 15), and a program started by a Run key, service, scheduled task or Startup entry, each linked to the execution evidence (Prefetch, BAM, process starts). Sigma and hunt hits are grouped in a **Detections** view that jumps back to the timeline.
 - **Process memory dump** (minidump / full dump).
-- **Snapshot export** with bundle-local evidence (`raw/`) and a `hashes.txt` integrity manifest, so bundles are portable and independently verifiable.
+- **Snapshot export** with bundle-local evidence (`raw/`) and a `hashes.txt` integrity manifest, so bundles are portable and independently verifiable. **Collection Trust** rates each opened snapshot (complete, truncated, copy failures, warnings) before you rely on it.
 - **Forensic-first defaults** (offline hive, strict profile); live registry is experimental and opt-in.
-- **Optional remote collection agent** (`HostWitness.Agent`) — see the docs.
+- **Optional remote collection agent** (`HostWitness.Agent`): headless collection with exit codes for automation, publishing to a central case repository (shared folder or an authenticated HTTP intake server) for multi-host collection — see the docs.
 
 ## Download & verify
 

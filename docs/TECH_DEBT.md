@@ -140,14 +140,16 @@
 
 | 檔案 | 內容 | 行數 |
 |------|------|------|
-| `MainWindow.xaml.cs` | 欄位、建構函式、快捷鍵、分頁切換、小型按鈕處理 | 458 |
-| `MainWindow.Lifecycle.cs` | 啟動／關閉、上次 session 還原與儲存、版面儲存與還原 | 370 |
-| `MainWindow.DetachedTabs.cs` | 分頁 Detach／Restore（動態與靜態分頁）與其工具列 | 566 |
-| `MainWindow.Collection.cs` | provider 啟動、事件進 index 與 UI 佇列、index 修剪、狀態列 | 466 |
-| `MainWindow.Snapshot.cs` | snapshot 開啟／關閉、SQLite、Collection Trust、匯出（選項、preflight）、case repository 發布 | 627 |
-| `MainWindow.OfflineLoads.cs` | File ▸ Load 四種離線來源（共用一個 `LoadOfflineSourceAsync`，原為四份重複程式） | 218 |
+| `MainWindow.xaml.cs` | 欄位、建構函式、快捷鍵、分頁切換、小型按鈕處理 | 471 |
+| `MainWindow.Lifecycle.cs` | 啟動／關閉、上次 session 還原與儲存、版面儲存與還原 | 455 |
+| `MainWindow.DetachedTabs.cs` | 分頁 Detach／Restore（動態與靜態分頁）與其工具列 | 569 |
+| `MainWindow.Collection.cs` | provider 啟動、事件進 index 與 UI 佇列、index 修剪、狀態列 | 471 |
+| `MainWindow.Snapshot.cs` | snapshot 開啟／關閉、SQLite、Collection Trust、匯出（選項、preflight）、case repository 發布；第二階段後判斷邏輯已移到共用服務 | 475 |
+| `MainWindow.OfflineLoads.cs` | File ▸ Load 六種離線來源（.evtx、SRUM、BITS、WMI、Amcache、MFT）與 Scan Live MFT；檔案對話框之後共用 `RunOfflineSourceAsync` | 284 |
 | `MainWindow.Tools.cs` | 結束、設定、Registry 搜尋、診斷匯出、About | 160 |
-| `MainWindow.Sigma.cs` | Sigma 掃描、Detections 分頁跳回 Timeline | 119 |
+| `MainWindow.Sigma.cs` | Sigma 掃描、Detections 分頁跳回 Timeline | 134 |
+
+行數於 2026-12-23 更新（合計約 3,000 行）。
 
 **仍待處理**：上述仍是 code-behind，無法單元測試。內容包含：live index 與 provider 生命週期、UI 事件佇列與刷新計時器、snapshot 開啟（完整性驗證、匯入、trust window）與匯出、SQLite 匯出／載入、session 儲存／還原、case repository 發布、cross-source 觸發、狀態列診斷（ETW drop、UI backpressure、`LiveCollectionAssessor`）。
 
@@ -283,6 +285,7 @@
 - **live 讀取的 `$MFT` 本身碎片化**：如果 `$MFT` 自己的 run list 有一部分記在 `$ATTRIBUTE_LIST` 裡，`OpenMftStream` 只會讀到 record 0 列出的部分。目前會發警告，並標示缺少的位元組數，但不會補讀。
 - **UI 沒有取消鈕**：MFT 掃描已經可以用 token 中止，Agent 也受 `--offline-timeout` 限制，但 UI 的 File ▸ Load／Scan Live MFT 還沒有取消鈕，掃描期間只能等它跑完。
 - **其他磁碟的暫存區**：Desktop／Downloads 被重新導向到別的磁碟時，必須另外指定該磁碟（`--mft=D:`）；目前不會自動依使用者 shell folder 設定找出來。
+- **安裝程式雜訊沒有排除**：2026-12-23 在開發機上 live 掃描，34,151 筆裡有 96% 來自 33 個相同的 Visual Studio Installer 解壓資料夾。這類複本都是最新的檔案，量大時會吃掉 50,000 的上限，把較舊的檔案擠出去。可以考慮：同一組檔案重複出現在多個隨機資料夾時只保留一份並計數，或者對有簽章的已知安裝程式資料夾降低優先度。比較好的做法是讓「新落地執行檔」hunt 用下載與執行紀錄交叉比對，不在掃描層硬排除，以免攻擊者把檔案藏進看起來像安裝程式的資料夾。
 
 ---
 

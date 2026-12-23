@@ -13,14 +13,17 @@ HostWitness 在單一 Windows 主機上採集並關聯即時與離線取證證�
 
 - **統一時間軸**：關聯即時與離線證據，支援篩選、依時間範圍匯出（CSV/JSON）、時區顯示（Local/UTC）。
 - **即時程序與 TCP 檢視**（Procmon / TCPView 風格）：豐富欄位（父程序、Owner SID、Integrity、映像雜湊、Authenticode），可**鑽取**該程序相關的檔案／登錄／網路事件。
-- **離線登錄檔解析**（SYSTEM / SOFTWARE / NTUSER / USRCLASS）：含 UserAssist、ShimCache/AppCompatCache、Amcache 與持久化鍵值；保守涵蓋 BITS / WMI / SRUM 子樹。
-- **MFT**：可從即時磁區（raw volume → Backup privilege → VSS 後備）或匯出的 `$MFT` 載入；**Prefetch**（版本 10–31，含 Windows 11）；**Jump List / DestList**；**Recent LNK**。
+- **離線登錄檔解析**（SYSTEM / SOFTWARE / NTUSER / USRCLASS）：含 UserAssist、ShimCache/AppCompatCache、BAM/DAM 最後執行時間與持久化鍵值。hive 未正常關閉時，會在記憶體中重播交易記錄（`.LOG1`／`.LOG2`）。
+- **持久化與執行痕跡**：排程工作（磁碟上的 XML 與 TaskCache 登錄）、Startup 資料夾、PowerShell（PSReadLine）歷史、網路標記（`Zone.Identifier`），以及直接解析檔案的 **SRUM**、**BITS**（`qmgr.db`）與 **WMI** 訂閱（`OBJECTS.DATA`）。
+- **MFT**：可從即時磁區（raw volume → Backup privilege → VSS 後備）或匯出的 `$MFT` 載入；**Prefetch**（版本 10–31，含 Windows 11）；**Jump List / DestList**；**Recent LNK**；**Amcache**。
+- **Amcache 與 MFT 暫存區檔案進時間軸**（已在 `main`，尚未正式發布）：Amcache 的檔案與程式紀錄（含 SHA1），以及 MFT 掃描在暫存區（Temp、Downloads、Desktop、`Users\Public`、資源回收筒等）找到的執行檔與腳本，來源可以是收集來的 `$MFT` 或 live 磁區。
 - **事件記錄採集**：除 Security/System/Application 外，於可用時嘗試常見 IR Operational channel（PowerShell、WMI-Activity、Task Scheduler、Defender、Sysmon）。
 - **Sigma 規則偵測**（自建 C# 引擎）：內建 2,088 條 SigmaHQ Windows 規則，並可加入自訂規則資料夾；命中以 `Detection` 事件寫入時間軸，附規則、作者與來源連結。已以 SigmaHQ 的真實 `.evtx` 回歸樣本驗證。
+- **關聯 hunt**：下載後執行的檔案（瀏覽器下載、網路標記、Sysmon 15），以及由 Run 機碼、服務、排程工作或 Startup 啟動的程式，都會連到執行證據（Prefetch、BAM、程序啟動）。Sigma 與 hunt 的命中集中在 **Detections** 分頁，可跳回時間軸。
 - **程序記憶體 dump**（minidump / full dump）。
-- **Snapshot 匯出**：證據改寫為 bundle-local `raw/` 路徑，附 `hashes.txt` 完整性清單，bundle 可攜且可獨立驗證。
+- **Snapshot 匯出**：證據改寫為 bundle-local `raw/` 路徑，附 `hashes.txt` 完整性清單，bundle 可攜且可獨立驗證。開啟 snapshot 時，**Collection Trust** 會先評估它是否完整（截斷、複製失敗、警告），再讓你依賴它。
 - **鑑識優先預設**（離線 hive、Forensic Strict profile）；Live Registry 為實驗性、需手動開啟。
-- **選用的遠端採集 Agent**（`HostWitness.Agent`）——見文件。
+- **選用的遠端採集 Agent**（`HostWitness.Agent`）：無介面採集，以結束代碼供自動化判斷；可發布到中央案件儲存庫（共用資料夾或需驗證的 HTTP intake 伺服器），用於多主機採集——見文件。
 
 ## 下載與驗證（SmartScreen 警告處理）
 
