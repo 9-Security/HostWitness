@@ -39,18 +39,18 @@ namespace WinDFIR.Agent;
 /// before collection starts (exit 1 when one is missing or unreadable). The result for every file is listed under
 /// <c>offlineSources</c> in the manifest and reported by the collection trust check.
 ///
-/// Exit codes: 0 = success, 1 = export/general failure, 2 = provider stop failure, 3 = repository publish failure,
+/// Unknown options, options without their value and invalid positional arguments are rejected before anything is
+/// collected (exit 1); <c>--help</c> prints the usage (exit 0). See <see cref="AgentArguments"/>.
+///
+/// Exit codes: 0 = success, 1 = invalid arguments or export/general failure, 2 = provider stop failure, 3 = repository publish failure,
 /// 4 = --sigma-check found rules that cannot be loaded, 5 = snapshot exported (and published, if requested) but bounded
 /// evidence is incomplete: a --evtx/--srum/--bits/--wmi file failed, was not reached, or hit --offline-timeout, or the
 /// live event log read was stopped by --offline-timeout before every channel was read.
 /// </summary>
 internal static class Program
 {
-    private const int DefaultCollectSeconds = 30;
-    private const int DefaultOfflineTimeoutSeconds = 1800;
     private const int ExitEvidenceIncomplete = 5;
     private const int StopTimeoutSeconds = 60;
-    private const int MaxOfflineTimeoutSeconds = 4_000_000; // timer limit is about 49.7 days
 
     public static async Task<int> Main(string[] args)
     {
@@ -59,7 +59,23 @@ internal static class Program
 
         try
         {
-        var options = ParseArgs(args);
+        AgentOptions options;
+        try
+        {
+            options = AgentArguments.Parse(args);
+        }
+        catch (ArgumentException ex)
+        {
+            // Before anything is collected: a mistyped option must not start a collection with defaults.
+            Console.Error.WriteLine($"Invalid arguments: {S(ex.Message)}");
+            Console.Error.WriteLine("Run HostWitness.Agent.exe --help for usage. Nothing was collected.");
+            return 1;
+        }
+        if (options.ShowHelp)
+        {
+            Console.WriteLine(AgentArguments.Usage);
+            return 0;
+        }
         if (options.SigmaCheckFolder is not null)
             return CheckSigmaFolder(options.SigmaCheckFolder);
 
@@ -307,25 +323,6 @@ internal static class Program
         }
     }
 
-    private sealed class AgentOptions
-    {
-        public string? OutputDir { get; set; }
-        public int CollectSeconds { get; set; } = DefaultCollectSeconds;
-        public bool EnableEtw { get; set; }
-        public HashSet<string>? ProviderFilter { get; set; }
-        public List<string> EvtxFiles { get; } = new();
-        public List<string> SrumFiles { get; } = new();
-        public List<string> BitsFiles { get; } = new();
-        public List<string> WmiFiles { get; } = new();
-        public string? RepoPath { get; set; }
-        public string? RepoToken { get; set; }
-        public bool RepoAllowPlaintext { get; set; }
-        public bool SigmaEnabled { get; set; }
-        public List<string> SigmaFolders { get; } = new();
-        public string? SigmaCheckFolder { get; set; }
-        public int OfflineTimeoutSeconds { get; set; } = DefaultOfflineTimeoutSeconds;
-    }
-
     /// <summary>Waits (bounded) for the live event log provider's one-shot read; never throws.</summary>
     private static async Task WaitForLiveEventLogAsync(IEnumerable<IProvider> providers, TimeSpan? timeout)
     {
@@ -423,119 +420,6 @@ internal static class Program
                     Console.WriteLine($"  ok {S(file.Path)} ({file.Records:N0} event(s))");
             }
         }
-    }
-
-    private static string[] SplitList(string arg, string prefix) =>
-        arg.Substring(prefix.Length).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    private static AgentOptions ParseArgs(string[] args)
-    {
-        var options = new AgentOptions();
-        var positional = new List<string>();
-        foreach (var a in args)
-        {
-            var arg = a.Trim();
-            if (string.IsNullOrEmpty(arg)) continue;
-            if (arg.Equals("--etw", StringComparison.OrdinalIgnoreCase))
-            {
-                options.EnableEtw = true;
-                continue;
-            }
-            if (arg.StartsWith("--providers=", StringComparison.OrdinalIgnoreCase))
-            {
-                options.ProviderFilter = new HashSet<string>(SplitList(arg, "--providers="), StringComparer.OrdinalIgnoreCase);
-                continue;
-            }
-            if (arg.StartsWith("--evtx=", StringComparison.OrdinalIgnoreCase))
-            {
-                options.EvtxFiles.AddRange(SplitList(arg, "--evtx="));
-                continue;
-            }
-            if (arg.StartsWith("--srum=", StringComparison.OrdinalIgnoreCase))
-            {
-                options.SrumFiles.AddRange(SplitList(arg, "--srum="));
-                continue;
-            }
-            if (arg.StartsWith("--bits=", StringComparison.OrdinalIgnoreCase))
-            {
-                options.BitsFiles.AddRange(SplitList(arg, "--bits="));
-                continue;
-            }
-            if (arg.StartsWith("--wmi=", StringComparison.OrdinalIgnoreCase))
-            {
-                options.WmiFiles.AddRange(SplitList(arg, "--wmi="));
-                continue;
-            }
-            if (arg.StartsWith("--repo=", StringComparison.OrdinalIgnoreCase))
-            {
-                var value = arg.Substring("--repo=".Length).Trim().Trim('"');
-                if (!string.IsNullOrEmpty(value))
-                    options.RepoPath = value;
-                continue;
-            }
-            if (arg.StartsWith("--repo-token=", StringComparison.OrdinalIgnoreCase))
-            {
-                var value = arg.Substring("--repo-token=".Length).Trim().Trim('"');
-                if (!string.IsNullOrEmpty(value))
-                    options.RepoToken = value;
-                continue;
-            }
-            if (arg.Equals("--repo-allow-plaintext", StringComparison.OrdinalIgnoreCase))
-            {
-                options.RepoAllowPlaintext = true;
-                continue;
-            }
-            if (arg.StartsWith("--repo-token-file=", StringComparison.OrdinalIgnoreCase))
-            {
-                // Preferred over --repo-token: a token in a file is not visible in the process list.
-                var file = arg.Substring("--repo-token-file=".Length).Trim().Trim('"');
-                var value = File.ReadAllText(file).Trim();
-                if (value.Length == 0)
-                    throw new ArgumentException($"The token file '{file}' is empty.");
-                options.RepoToken = value;
-                continue;
-            }
-            if (arg.StartsWith("--offline-timeout=", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!int.TryParse(arg.Substring("--offline-timeout=".Length), out var timeout) || timeout < 0 || timeout > MaxOfflineTimeoutSeconds)
-                    throw new ArgumentException($"Invalid {arg}: expected 0 (no limit) to {MaxOfflineTimeoutSeconds} seconds.");
-                options.OfflineTimeoutSeconds = timeout;
-                continue;
-            }
-            if (arg.Equals("--sigma", StringComparison.OrdinalIgnoreCase))
-            {
-                options.SigmaEnabled = true;
-                continue;
-            }
-            if (arg.StartsWith("--sigma=", StringComparison.OrdinalIgnoreCase))
-            {
-                options.SigmaEnabled = true;
-                options.SigmaFolders.AddRange(SplitList(arg, "--sigma=").Select(f => f.Trim('"')));
-                continue;
-            }
-            if (arg.StartsWith("--sigma-check=", StringComparison.OrdinalIgnoreCase))
-            {
-                var value = arg.Substring("--sigma-check=".Length).Trim().Trim('"');
-                if (!string.IsNullOrEmpty(value))
-                    options.SigmaCheckFolder = value;
-                continue;
-            }
-            positional.Add(arg);
-        }
-
-        if (options.RepoToken is null && options.RepoPath is not null && ArtifactSinkFactory.IsHttpTarget(options.RepoPath))
-        {
-            var fromEnvironment = Environment.GetEnvironmentVariable(IntakeCommand.TokenEnvironmentVariable)?.Trim();
-            if (!string.IsNullOrEmpty(fromEnvironment))
-                options.RepoToken = fromEnvironment;
-        }
-
-        if (positional.Count > 0)
-            options.OutputDir = positional[0];
-        if (positional.Count > 1 && int.TryParse(positional[1], out var sec) && sec > 0)
-            options.CollectSeconds = sec;
-
-        return options;
     }
 
     /// <summary>

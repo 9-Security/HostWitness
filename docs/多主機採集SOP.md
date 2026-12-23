@@ -121,6 +121,8 @@
 .\HostWitness.Agent.exe C:\HWCollect 90 --repo=https://intake.corp.local:8443/ --repo-token-file=C:\HWCollect\token.txt
 ```
 
+指令打錯（不認得的選項、少了值、`--providers=` 名稱錯誤、無效的秒數）時，Agent 會在採集前拒絕並以結束代碼 `1` 結束，修正後重新執行即可。不確定參數時可以先執行 `HostWitness.Agent.exe --help`。
+
 Agent 會先把 bundle 匯出到輸出資料夾（上例為 `C:\HWCollect\snapshot_*`），驗證完成後再發布。發布失敗時，本機的 bundle 仍然完整，可以重新發布，也可以改用人工帶回。
 
 ### 3.3 離線資料庫（SRUM、BITS、WMI、.evtx）

@@ -9,6 +9,9 @@
     <Description>HostWitness headless agent: run collectors and export snapshot (for remote deployment).</Description>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="WinDFIR.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\WinDFIR.Core\WinDFIR.Core.csproj" />
     <ProjectReference Include="..\WinDFIR.Providers\WinDFIR.Providers.csproj" />
   </ItemGroup>

@@ -87,6 +87,9 @@ public sealed class ProviderSession : IDisposable
         if (budget <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), "Dispose timeout must be positive.");
         var deadline = DateTime.UtcNow + budget;
+        // Set once a dispose wait times out: that wait used the remaining budget. Re-reading the clock is not enough,
+        // because Wait can return a few milliseconds before DateTime.UtcNow reaches the deadline (timer granularity).
+        var budgetUsedUp = false;
         var failures = new List<Exception>();
         foreach (var (provider, gate, handler) in _subscriptions)
         {
@@ -103,7 +106,7 @@ public sealed class ProviderSession : IDisposable
                 continue;
 
             var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero)
+            if (budgetUsedUp || remaining <= TimeSpan.Zero)
             {
                 failures.Add(new TimeoutException($"Provider '{provider.Name}' was not disposed: the dispose time limit ({budget.TotalSeconds:0.#} s) was used up."));
                 continue;
@@ -113,6 +116,7 @@ public sealed class ProviderSession : IDisposable
             {
                 if (!dispose.Wait(remaining))
                 {
+                    budgetUsedUp = true;
                     _ = dispose.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                     failures.Add(new TimeoutException($"Provider '{provider.Name}' did not finish disposing within the time limit ({budget.TotalSeconds:0.#} s); it was abandoned."));
                 }

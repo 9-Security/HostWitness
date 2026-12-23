@@ -26,6 +26,7 @@
     <ProjectReference Include="..\WinDFIR.Core\WinDFIR.Core.csproj" />
     <ProjectReference Include="..\WinDFIR.Providers\WinDFIR.Providers.csproj" />
     <ProjectReference Include="..\WinDFIR.UI\WinDFIR.UI.csproj" />
+    <ProjectReference Include="..\WinDFIR.Agent\WinDFIR.Agent.csproj" />
   </ItemGroup>
 
 </Project>

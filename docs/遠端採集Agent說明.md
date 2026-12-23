@@ -30,11 +30,14 @@ HostWitness.Agent.exe [輸出目錄] [採集秒數] [--etw] [--providers=名稱1
                       [--offline-timeout=秒數] [--repo=路徑或URL] [--repo-token-file=檔案 | --repo-token=金鑰] [--repo-allow-plaintext]
                       [--sigma[=規則資料夾,...]]
 HostWitness.Agent.exe --sigma-check=規則資料夾
+HostWitness.Agent.exe --help
 HostWitness.Agent.exe intake --repo=資料夾 --prefix=URL [--token-file=檔案] [...]
 ```
 
 - **輸出目錄**：Snapshot 匯出之路徑；若省略則使用目前目錄下 `AgentOutput`。
-- **採集秒數**：採集執行秒數，預設 30；若省略則使用 30。
+- **採集秒數**：採集執行秒數，1–4,000,000，預設 30。
+- **參數檢查**：不認得的選項（例如打錯的 `--repo-token-fil=`）、少了值的選項（`--repo`、`--repo=`）、`--providers=` 裡不存在的名稱、第三個位置參數或無效的秒數，都會在**採集前**拒絕並以結束代碼 `1` 結束，不會產生任何輸出。錯誤訊息只列出選項名稱，不會印出打錯的 token。（2026-12-23 前，不認得的選項會被當成輸出目錄，並直接以預設值開始採集。）
+- **--help**（或 `-h`、`/?`）：顯示用法後結束，不採集。
 - **--etw**：啟用 ETW 監控（ETWMonitorProvider）。預設不啟用以減輕負載。
 - **--providers=...**：僅啟用所列的採集器（逗號分隔、不區分大小寫）。若省略則啟用除 ETW 外之全部。
 - **--evtx=...**：改用離線 `.evtx` 檔（逗號分隔）；指定後 EventLog 轉為**離線模式**，不讀本機頻道。
@@ -62,7 +65,7 @@ HostWitness.Agent.exe intake --repo=資料夾 --prefix=URL [--token-file=檔案]
 | 代碼 | 意義 |
 |------|------|
 | **0** | 採集與停止皆正常，Snapshot 已匯出。 |
-| **1** | 離線檔採集前檢查失敗（不存在、被鎖、權限不足、ESE page size 衝突；**未開始採集**）；**或** 採集器**啟動**階段失敗（rollback）；**或** 採集與停止皆正常但 Snapshot **匯出** 失敗。上述情況皆**不會**產生有效本次 Snapshot。錯誤訊息於 stderr。 |
+| **1** | 參數錯誤（**未開始採集**，見上方「參數檢查」）；**或** 離線檔採集前檢查失敗（不存在、被鎖、權限不足、ESE page size 衝突；**未開始採集**）；**或** 採集器**啟動**階段失敗（rollback）；**或** 採集與停止皆正常但 Snapshot **匯出** 失敗。上述情況皆**不會**產生有效本次 Snapshot。錯誤訊息於 stderr。 |
 | **2** | 採集**停止**階段有失敗（任一 `StopAsync` 回報錯誤）；**不會**匯出 Snapshot（stderr 會標示 export skipped）。錯誤訊息於 stderr。 |
 | **3** | 已使用 `--repo` 發布：Snapshot **匯出成功**，但發布到中央 repository 失敗（本機 bundle 仍完整無損，可手動回傳）。錯誤訊息於 stderr。 |
 | **4** | `--sigma-check`：資料夾中有無法載入的規則（全部可載入時為 0）。 |
@@ -291,4 +294,4 @@ robocopy \\TARGET_PC\C$\Collect D:\Snapshots\TARGET_PC /E /MIR /R:2 /W:5
 
 ---
 
-**文件更新**：2026-12-05（停止 provider 設上限，卡住的 provider 被放棄而非讓 Agent 卡死）；2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。
+**文件更新**：2026-12-23（參數檢查：不認得的選項與無效參數在採集前拒絕、新增 `--help`；標準化採集流程改見 `多主機採集SOP.md`）；2026-12-05（停止 provider 設上限，卡住的 provider 被放棄而非讓 Agent 卡死）；2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。
