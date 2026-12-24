@@ -1,3 +1,4 @@
+using WinDFIR.Core.Analysis;
 using System.Text.RegularExpressions;
 using WinDFIR.Core.Mft;
 
@@ -26,6 +27,7 @@ public static class SuspicionRules
     public const string UserFolder = "UserFolder";
     public const string NotSigned = "NotSigned";
     public const string BadSignature = "BadSignature";
+    public const string WeakSignature = "WeakSignature";
     public const string Masquerading = "Masquerading";
     public const string OfficeSpawnedShell = "OfficeSpawnedShell";
     public const string SvchostParent = "SvchostParent";
@@ -56,8 +58,12 @@ public static class SuspicionRules
 
     private static readonly HashSet<string> BadSignatureStates = new(StringComparer.OrdinalIgnoreCase)
     {
-        "BadSignature", "NotTrusted", "ExplicitDistrust"
+        "BadSignature", "NotTrusted", "ExplicitDistrust", "Revoked"
     };
+
+    /// <summary>Cross-view kinds where the process itself is hidden from the process list weigh more than file findings.</summary>
+    private static int CrossViewWeight(string kind) =>
+        kind is LiveCrossView.HiddenFromProcessList or LiveCrossView.ConnectionOwnerNotListed ? 6 : 5;
 
     private static readonly Regex CommandLinePattern = new(
         @"\s-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}|\s-(w|windowstyle)\s+h(idden)?\b|downloadstring|downloadfile|"
@@ -77,7 +83,7 @@ public static class SuspicionRules
         if (publicRemotes.Count > 0)
             reasons.Add(new(PublicConnection, 1, $"Connected to {string.Join(", ", publicRemotes.Take(3))}{(publicRemotes.Count > 3 ? $" and {publicRemotes.Count - 3} more" : "")}"));
         if (crossViewKinds.Count > 0)
-            reasons.Add(new(CrossView, 5, $"Live cross-view: {string.Join(", ", crossViewKinds)}"));
+            reasons.Add(new(CrossView, crossViewKinds.Max(CrossViewWeight), $"Live cross-view: {string.Join(", ", crossViewKinds)}"));
         return reasons;
     }
 
@@ -102,10 +108,19 @@ public static class SuspicionRules
     private static void AddSignatureReasons(RunningProcessFacts p, List<SuspicionReason> reasons)
     {
         if (BadSignatureStates.Contains(p.Signature))
-            reasons.Add(new(BadSignature, 4, $"Signature check failed ({p.Signature})"));
-        else if (p.Signature is "NotSigned" or "UnknownFormat" && Segments(p.ImagePath) is { } segments
-                 && !IsUnderWindows(segments) && !IsStorePackage(segments))
+        {
+            reasons.Add(new(BadSignature, 4, $"Signature is broken or not trusted ({p.Signature})"));
+            return;
+        }
+        // Catalog- and package-signed files report no embedded signature; only files elsewhere are counted.
+        if (Segments(p.ImagePath) is not { } segments || IsUnderWindows(segments) || IsStorePackage(segments))
+            return;
+        if (p.Signature is "NotSigned" or "UnknownFormat")
             reasons.Add(new(NotSigned, 2, "Not signed, outside the Windows folder"));
+        else if (p.Signature == "Expired")
+            reasons.Add(new(WeakSignature, 2, "Signed with a certificate that has expired, and the signature has no timestamp"));
+        else if (p.Signature.StartsWith("CheckFailed", StringComparison.Ordinal))
+            reasons.Add(new(WeakSignature, 1, $"Signature could not be verified ({p.Signature})"));
     }
 
     private static void AddLineageReasons(RunningProcessFacts p, List<SuspicionReason> reasons)

@@ -144,6 +144,7 @@ public partial class MainWindow : Window
         _providers.Add(amcacheProvider);
 
         _providerSession = new ProviderSession(_providers, AcceptEvent);
+        _liveSessionStartUtc = DateTime.UtcNow;
         StartLiveSigma();
         
         // Initialize views
@@ -161,7 +162,7 @@ public partial class MainWindow : Window
         var eventLogView = new EventLogView(_index);
         var detectionsView = new DetectionsView(_index);
         detectionsView.ShowSourceRequested += ShowDetectionSourceInTimeline;
-        var suspiciousNowView = new SuspiciousNowView(_index);
+        var suspiciousNowView = new SuspiciousNowView(_index, _liveSessionStartUtc);
         suspiciousNowView.ShowInTimelineRequested += ShowDetectionSourceInTimeline;
         var networkView = new NetworkView(_index);
         var liveStreamView = new LiveStreamView(_index);

@@ -15,7 +15,12 @@ public sealed record LiveSigmaStats(
     long Detections,
     long RegexTimeouts,
     long EventsFailed,
-    string? Error);
+    string? Error,
+    string? LastEventError = null)
+{
+    /// <summary>The worker ended: nothing posted from now on is scanned. <see cref="Error"/> says why.</summary>
+    public bool Stopped => Error is not null;
+}
 
 /// <summary>
 /// Runs Sigma on events as they arrive in a live session: event-log records with every loaded rule, and live
@@ -23,6 +28,10 @@ public sealed record LiveSigmaStats(
 /// and scanned on one worker; a full queue drops events and counts them. Detections are raised through
 /// <see cref="DetectionsFound"/> and are never scanned again.
 /// </summary>
+/// <remarks>
+/// A scan runs outside <c>_lock</c> (under <c>_scanLock</c>), so reading <see cref="Stats"/> or calling
+/// <see cref="MarkReported"/> from the UI thread never waits for a slow regex on a crafted value.
+/// </remarks>
 public sealed class LiveSigmaMonitor : IDisposable
 {
     public const int DefaultQueueCapacity = 100_000;
@@ -31,6 +40,7 @@ public sealed class LiveSigmaMonitor : IDisposable
     public const string ManifestKey = "liveSigma";
 
     private readonly object _lock = new();
+    private readonly object _scanLock = new();
     private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
     private readonly Channel<ActivityEvent> _queue;
     private readonly CancellationTokenSource _stop = new();
@@ -48,11 +58,12 @@ public sealed class LiveSigmaMonitor : IDisposable
 
     public LiveSigmaMonitor(int queueCapacity = DefaultQueueCapacity)
     {
+        // With DropWrite, TryWrite still returns true for a dropped item: only the callback sees the drop.
         _queue = Channel.CreateBounded<ActivityEvent>(new BoundedChannelOptions(queueCapacity)
         {
             FullMode = BoundedChannelFullMode.DropWrite,
             SingleReader = true
-        });
+        }, _ => Interlocked.Increment(ref _dropped));
     }
 
     /// <summary>Raised on the worker thread with the detections found in one event.</summary>
@@ -72,7 +83,7 @@ public sealed class LiveSigmaMonitor : IDisposable
         if (DetectionEvents.IsDetection(e) || !IsScannable(e))
             return;
         if (!_queue.Writer.TryWrite(e))
-            Interlocked.Increment(ref _dropped);
+            Interlocked.Increment(ref _dropped); // the queue was completed (shutting down)
     }
 
     public LiveSigmaStats Stats
@@ -82,8 +93,9 @@ public sealed class LiveSigmaMonitor : IDisposable
             lock (_lock)
             {
                 return new LiveSigmaStats(_eventLogScanner is not null, _eventLogScanner?.RuleSet.Rules.Count ?? 0,
-                    _processScanner?.RuleSet.Rules.Count ?? 0, _processRulesSkipped, _scanned, Interlocked.Read(ref _dropped),
-                    _detections, _regexTimeouts, _failed, _error ?? _lastFailure);
+                    _processScanner?.RuleSet.Rules.Count ?? 0, _processRulesSkipped, Interlocked.Read(ref _scanned),
+                    Interlocked.Read(ref _dropped), Interlocked.Read(ref _detections), Interlocked.Read(ref _regexTimeouts),
+                    _failed, _error, _lastFailure);
             }
         }
     }
@@ -105,29 +117,39 @@ public sealed class LiveSigmaMonitor : IDisposable
     /// <summary>Scans one event now and returns its new detections (already-reported matches are left out).</summary>
     public IReadOnlyList<ActivityEvent> Inspect(ActivityEvent e)
     {
+        SigmaScanner? eventLogScanner, processScanner;
         lock (_lock)
         {
-            if (_eventLogScanner is null || _processScanner is null || DetectionEvents.IsDetection(e))
-                return Array.Empty<ActivityEvent>();
+            eventLogScanner = _eventLogScanner;
+            processScanner = _processScanner;
+        }
+        if (eventLogScanner is null || processScanner is null || DetectionEvents.IsDetection(e))
+            return Array.Empty<ActivityEvent>();
 
-            var processView = LiveProcessSigma.ToSigmaEvent(e);
-            var scanner = processView is null ? _eventLogScanner : _processScanner;
-            var result = scanner.Scan(new[] { processView ?? e });
-            _scanned += result.EventsScanned;
-            _regexTimeouts += result.RegexTimeouts;
+        var processView = LiveProcessSigma.ToSigmaEvent(e);
+        var scanner = processView is null ? eventLogScanner : processScanner;
+        SigmaScanResult result;
+        lock (_scanLock)
+            result = scanner.Scan(new[] { processView ?? e });
+        Interlocked.Add(ref _scanned, result.EventsScanned);
+        Interlocked.Add(ref _regexTimeouts, result.RegexTimeouts);
 
-            var found = new List<ActivityEvent>();
+        var found = new List<ActivityEvent>();
+        lock (_lock)
+        {
             foreach (var detection in result.Detections)
             {
-                if (!_seen.Add(SigmaScanner.DetectionKey(detection)))
-                    continue;
-                if (processView is not null)
-                    HuntFields.SetSource(detection.Fields, e); // locates the original start event, not the presented copy
-                found.Add(detection);
+                if (_seen.Add(SigmaScanner.DetectionKey(detection)))
+                    found.Add(detection);
             }
-            _detections += found.Count;
-            return found;
         }
+        if (processView is not null)
+        {
+            foreach (var detection in found)
+                HuntFields.SetSource(detection.Fields, e); // locates the original start event, not the presented copy
+        }
+        Interlocked.Add(ref _detections, found.Count);
+        return found;
     }
 
     /// <summary>Marks matches already in the index (an earlier scan) as reported, so they are not raised again.</summary>
@@ -169,15 +191,28 @@ public sealed class LiveSigmaMonitor : IDisposable
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            lock (_lock)
-            {
-                _failed++;
-                _lastFailure = "an event could not be scanned: " + ex.Message;
-            }
+            RecordFailure("an event could not be scanned: " + ex.Message);
             return;
         }
-        if (found.Count > 0)
+        if (found.Count == 0)
+            return;
+        try
+        {
             DetectionsFound?.Invoke(found);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            RecordFailure("detections could not be delivered: " + ex.Message);
+        }
+    }
+
+    private void RecordFailure(string message)
+    {
+        lock (_lock)
+        {
+            _failed++;
+            _lastFailure = message;
+        }
     }
 
     /// <summary>Counters for the export manifest.</summary>
@@ -192,7 +227,8 @@ public sealed class LiveSigmaMonitor : IDisposable
         ["detections"] = stats.Detections,
         ["regexTimeouts"] = stats.RegexTimeouts,
         ["eventsFailed"] = stats.EventsFailed,
-        ["error"] = stats.Error
+        ["error"] = stats.Error,
+        ["lastEventError"] = stats.LastEventError
     };
 
     /// <summary>Event-log records (they carry a channel) and live process starts; nothing else can match.</summary>

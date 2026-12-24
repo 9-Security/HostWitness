@@ -51,13 +51,18 @@ public class SuspiciousNowViewModel : BaseViewModel
     private string _detailsText = string.Empty;
     private string _emptyReason = NoProcessesReason;
     private string _summaryText = string.Empty;
+    private string? _refreshError;
     private int _runningCount;
+    private long _evicted;
+    private DateTime? _observedSince;
     private Task? _running;
     private volatile bool _refreshPending;
 
-    public SuspiciousNowViewModel(IActivityIndex index)
+    /// <param name="observedSince">Start of the live session for the live index (restored events are ignored); null for a snapshot.</param>
+    public SuspiciousNowViewModel(IActivityIndex index, DateTime? observedSince = null)
     {
         _index = index ?? throw new ArgumentNullException(nameof(index));
+        _observedSince = observedSince;
     }
 
     public ObservableCollection<SuspiciousNowRow> Rows { get; } = new();
@@ -117,9 +122,10 @@ public class SuspiciousNowViewModel : BaseViewModel
     }
 
     /// <summary>Switch to another index (open/close snapshot) and reload.</summary>
-    public void SetIndex(IActivityIndex index)
+    public void SetIndex(IActivityIndex index, DateTime? observedSince = null)
     {
         _index = index ?? throw new ArgumentNullException(nameof(index));
+        _observedSince = observedSince;
         Refresh();
     }
 
@@ -142,15 +148,26 @@ public class SuspiciousNowViewModel : BaseViewModel
         {
             _refreshPending = false;
             var index = _index;
-            var (ranked, running) = await Task.Run(() =>
+            var since = _observedSince;
+            try
             {
-                var processes = index.GetEventsByCategory("Process").ToList();
-                var result = SuspiciousProcesses.Rank(processes, index.GetEventsByCategory("Network").ToList(),
-                    index.GetEventsByCategory("Anomaly").ToList());
-                return (result, SuspiciousProcesses.CountRunning(processes));
-            });
-            _all = ranked.Select(p => new SuspiciousNowRow(p)).ToList();
-            _runningCount = running;
+                var (ranked, running) = await Task.Run(() =>
+                {
+                    var processes = index.GetEventsByCategory("Process").ToList();
+                    var result = SuspiciousProcesses.Rank(processes, index.GetEventsByCategory("Network").ToList(),
+                        index.GetEventsByCategory("Anomaly").ToList(), since);
+                    return (result, SuspiciousProcesses.CountRunning(processes, since));
+                });
+                _all = ranked.Select(p => new SuspiciousNowRow(p)).ToList();
+                _runningCount = running;
+                _evicted = index is IActivityIndexChangeFeed feed ? feed.EvictedEvents : 0;
+                _refreshError = null;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Keep the last list, and say it is stale instead of failing silently.
+                _refreshError = TextSanitizer.ForDisplay(ex.Message, 300);
+            }
             Rebuild();
         } while (_refreshPending);
     }
@@ -164,11 +181,21 @@ public class SuspiciousNowViewModel : BaseViewModel
             Rows.Add(row);
         Selected = keep is null ? null : filtered.FirstOrDefault(r => r.Process.Key == keep);
 
-        EmptyReason = _runningCount == 0 ? NoProcessesReason : filtered.Count == 0 ? NothingStandsOutReason : string.Empty;
+        EmptyReason = filtered.Count > 0 ? string.Empty : _runningCount == 0 && _all.Count == 0 ? NoProcessesReason : NothingStandsOutReason;
         var high = _all.Count(r => r.Process.Level == SuspicionLevel.High);
         var medium = _all.Count(r => r.Process.Level == SuspicionLevel.Medium);
-        SummaryText = $"{_runningCount:N0} running process(es): {high} high, {medium} medium, {_all.Count - high - medium} low. "
-                      + $"Showing {filtered.Count}. Leads to check, not verdicts.";
+        SummaryText = FormatSummary(_runningCount, high, medium, _all.Count - high - medium, filtered.Count, _evicted, _refreshError);
+    }
+
+    internal static string FormatSummary(int running, int high, int medium, int low, int shown, long evicted, string? refreshError)
+    {
+        var text = $"{running:N0} running process(es): {high} high, {medium} medium, {low} low. Showing {shown}. Leads to check, not verdicts.";
+        // Start events are emitted once, so they are the oldest in the index and the first to be evicted.
+        if (evicted > 0)
+            text += $" The index dropped {evicted:N0} old event(s) at its size limit; processes that started long ago may be missing.";
+        if (refreshError is not null)
+            text += $" Last refresh failed ({refreshError}); the list may be out of date.";
+        return text;
     }
 
     private bool Matches(SuspiciousNowRow row)
@@ -189,7 +216,7 @@ public class SuspiciousNowViewModel : BaseViewModel
         void Line(string label, string value)
         {
             if (!string.IsNullOrWhiteSpace(value))
-                text.AppendLine($"{label,-14}{TextSanitizer.ForDisplay(value, 4096)}");
+                text.AppendLine($"{label,-15}{TextSanitizer.ForDisplay(value, 4096)}");
         }
 
         text.AppendLine($"{TextSanitizer.ForDisplay(p.Name, 260)} (PID {p.Facts.Pid}): score {p.Score}, {p.Level}");
@@ -204,7 +231,8 @@ public class SuspiciousNowViewModel : BaseViewModel
         Line("User:", p.UserName);
         Line("Integrity:", p.Facts.Integrity);
         Line("Signature:", p.Publisher.Length > 0 ? $"{p.Facts.Signature} ({p.Publisher})" : p.Facts.Signature);
-        Line("Started (UTC):", p.Key.CreateTime.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"));
+        if (p.Key.CreateTime != default)
+            Line("Started (UTC):", p.Key.CreateTime.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss"));
         return text.ToString();
     }
 }

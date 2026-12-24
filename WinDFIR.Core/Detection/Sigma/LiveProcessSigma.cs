@@ -38,9 +38,12 @@ public static class LiveProcessSigma
         ("OriginalFileName", "OriginalFileName")
     };
 
-    /// <summary>Fields a presented event can carry; <c>IntegrityLevel</c> and <c>Hashes</c> are derived.</summary>
+    /// <summary>
+    /// Fields a presented event can carry; <c>IntegrityLevel</c> and <c>Hashes</c> are derived. <c>Hashes</c> holds
+    /// SHA256 only, so rules matching another algorithm (<c>Hashes.IMPHASH</c>, see the rule parser) are skipped.
+    /// </summary>
     public static readonly IReadOnlySet<string> AvailableFields = new HashSet<string>(
-        FieldSources.Select(f => f.Sigma).Concat(new[] { "IntegrityLevel", "Hashes" }), StringComparer.OrdinalIgnoreCase);
+        FieldSources.Select(f => f.Sigma).Concat(new[] { "IntegrityLevel", "Hashes", "Hashes.SHA256" }), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Process-creation rules this source can evaluate, and those skipped because they read other fields.</summary>
     public static (IReadOnlyList<SigmaRule> Usable, IReadOnlyList<SigmaRule> Skipped) Partition(SigmaRuleSet ruleSet)

@@ -30,7 +30,10 @@ public sealed class LiveViewSnapshot
 }
 
 /// <summary>A discrepancy between two live views of the same running system.</summary>
-public sealed record LiveCrossViewFinding(string Kind, int Pid, string Identity, string Display, string Detail);
+/// <param name="CreateTime">The process's creation FILETIME when the finding is about a process that opened; 0 otherwise.</param>
+/// <param name="ImagePath">The process's executable when known; empty for connection findings.</param>
+public sealed record LiveCrossViewFinding(string Kind, int Pid, string Identity, string Display, string Detail, long CreateTime = 0,
+    string ImagePath = "");
 
 /// <summary>
 /// Compares what the running system reports through independent paths: the process list against processes opened by
@@ -58,7 +61,7 @@ public static class LiveCrossView
         {
             findings.Add(new LiveCrossViewFinding(HiddenFromProcessList, p.Pid, Time(p.CreateTime), Name(p.ImagePath, p.Pid),
                 "This process is running and opens by its PID, but the process list does not show it. Removing a process "
-                + "from that list is a rootkit technique. Investigate it, for example with a memory image."));
+                + "from that list is a rootkit technique. Investigate it, for example with a memory image.", p.CreateTime, p.ImagePath));
         }
         foreach (var image in view.Images.Where(i => i.Pid >= FirstOrdinaryPid))
         {
@@ -102,7 +105,7 @@ public static class LiveCrossView
                 ["Display"] = finding.Display,
                 ["Analyzer"] = AnalyzerName,
                 ["Detail"] = finding.Detail
-            },
+            }.WithProcess(finding.CreateTime, finding.ImagePath),
             Confidence = finding.Kind == HiddenFromProcessList ? "Medium" : "Low"
         };
     }
@@ -116,22 +119,34 @@ public static class LiveCrossView
             return new LiveCrossViewFinding(ImageMissingOnDisk, image.Pid, identity, name,
                 "This process's executable was deleted while it runs: Windows keeps the file under $Extend\\$Deleted until "
                 + "the process exits, and it may still be readable there now. Self-deleting malware does this. Dump the process "
-                + "memory, and copy the file while it is still there.");
+                + "memory, and copy the file while it is still there.", image.CreateTime, image.ImagePath);
         }
         if (image.MissingOnDisk)
         {
             return new LiveCrossViewFinding(ImageMissingOnDisk, image.Pid, identity, name,
                 "This process is running, but its executable is no longer on disk. Malware often deletes its file after "
                 + "starting; an updater that replaced its own files, or a removed drive, can do the same. Dump the process "
-                + "memory to keep a copy.");
+                + "memory to keep a copy.", image.CreateTime, image.ImagePath);
         }
         if (IsAlternateStream(image.ImagePath))
         {
             return new LiveCrossViewFinding(ImageInAlternateStream, image.Pid, identity, name,
                 "This process runs from an alternate data stream (a hidden stream attached to another file), a known way to "
-                + "hide a program. Legitimate software does not do this.");
+                + "hide a program. Legitimate software does not do this.", image.CreateTime, image.ImagePath);
         }
         return null;
+    }
+
+    /// <summary>Field holding the process creation time (UTC, round-trip format) when the finding has one.</summary>
+    public const string FieldProcessCreateTime = "ProcessCreateTimeUtc";
+
+    private static Dictionary<string, object> WithProcess(this Dictionary<string, object> fields, long createTime, string imagePath)
+    {
+        if (createTime > 0)
+            fields[FieldProcessCreateTime] = DateTime.FromFileTimeUtc(createTime).ToString("O", CultureInfo.InvariantCulture);
+        if (!string.IsNullOrEmpty(imagePath))
+            fields["ImagePath"] = imagePath;
+        return fields;
     }
 
     /// <summary>Where NTFS keeps a file deleted with POSIX semantics while it is still open or mapped.</summary>

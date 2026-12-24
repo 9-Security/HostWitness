@@ -215,14 +215,85 @@ public class LiveSigmaTests
     public void StatusLine_ShowsLoadingCountsDropsAndFailures()
     {
         var loading = new LiveSigmaStats(false, 0, 0, 0, 0, 0, 0, 0, 0, null);
-        var running = new LiveSigmaStats(true, 2088, 1028, 14, 63635, 5, 7, 0, 2, "an event could not be scanned: x");
+        var running = new LiveSigmaStats(true, 2088, 1028, 14, 63635, 5, 7, 0, 2, null, "an event could not be scanned: x");
         var stopped = new LiveSigmaStats(true, 2088, 1028, 14, 10, 0, 0, 0, 0, "rules failed\r\nforged line");
+        var stoppedAfterFailures = new LiveSigmaStats(true, 2088, 1028, 14, 10, 0, 3, 0, 4, "worker died", "an event could not be scanned: x");
 
         Assert.Equal("Live Sigma: loading rules...", WinDFIR.UI.MainWindow.FormatLiveSigmaStatus(loading, 0));
         Assert.Equal("Live Sigma: 7 detection(s), 3 high or critical · 63,635 events scanned · 5 not scanned (queue full) · 2 failed to scan",
             WinDFIR.UI.MainWindow.FormatLiveSigmaStatus(running, 3));
         Assert.DoesNotContain('\n', WinDFIR.UI.MainWindow.FormatLiveSigmaStatus(stopped, 0));
+        Assert.StartsWith("Live Sigma: stopped (worker died)", WinDFIR.UI.MainWindow.FormatLiveSigmaStatus(stoppedAfterFailures, 0));
     }
+
+    [Fact]
+    public void Post_CountsEventsDroppedByAFullQueue()
+    {
+        using var monitor = new LiveSigmaMonitor(queueCapacity: 1); // not started: nothing drains the queue
+
+        for (var i = 0; i < 10; i++)
+            monitor.Post(LiveStart((uint)(100 + i), @"C:\Windows\System32\whoami.exe", "whoami"));
+
+        Assert.Equal(9, monitor.Stats.EventsDropped);
+    }
+
+    [Fact]
+    public async Task Worker_KeepsRunningWhenTheDetectionHandlerThrows()
+    {
+        using var monitor = new LiveSigmaMonitor();
+        var calls = 0;
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        monitor.DetectionsFound += _ =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+                throw new InvalidOperationException("UI gone");
+            second.TrySetResult();
+        };
+        monitor.Start(() => Rules(WhoamiPrivRule));
+
+        monitor.Post(LiveStart(1, @"C:\Windows\System32\whoami.exe", "whoami /priv"));
+        monitor.Post(LiveStart(2, @"C:\Windows\System32\whoami.exe", "whoami /priv"));
+
+        await second.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(monitor.Stats.Stopped);
+        Assert.Equal(1, monitor.Stats.EventsFailed);
+        Assert.Contains("could not be delivered", monitor.Stats.LastEventError);
+    }
+
+    [Fact]
+    public void Partition_SkipsRulesMatchingAHashTheLiveViewDoesNotCompute()
+    {
+        var (usable, skipped) = LiveProcessSigma.Partition(Rules(Sha256Rule, ImphashRule));
+
+        Assert.Equal("SHA256 rule", Assert.Single(usable).Title);
+        Assert.Equal("Imphash rule", Assert.Single(skipped).Title);
+    }
+
+    private const string Sha256Rule = """
+        title: SHA256 rule
+        id: 33333333-3333-3333-3333-333333333333
+        status: test
+        level: high
+        logsource: { product: windows, category: process_creation }
+        detection:
+          selection:
+            Hashes|contains: 'SHA256=AAAA'
+          condition: selection
+        """;
+
+    private const string ImphashRule = """
+        title: Imphash rule
+        id: 44444444-4444-4444-4444-444444444444
+        status: test
+        level: high
+        logsource: { product: windows, category: process_creation }
+        detection:
+          selection:
+            Hashes|contains:
+              - 'IMPHASH=BBBB'
+              - 'SHA256=CCCC'
+          condition: selection
+        """;
 
     [Fact]
     public void RecordQuery_SelectsTheLastRecordReadForItsBookmark() =>

@@ -11,7 +11,8 @@ public sealed record LiveSubscriptionStatus(string Channel, long RecordsReceived
 /// <summary>
 /// Live subscriptions: after a live channel is read, new records written to it are delivered as they arrive, so
 /// Sigma and the timeline see activity that happens during the session. The subscription starts after a bookmark of
-/// the last record the read processed, so no record is read twice or missed in between.
+/// the last record the read processed (or at the start of a channel that was empty), so no record is read twice or
+/// missed in between; when that is not possible, the gap is reported as a collection warning.
 /// </summary>
 /// <remarks>
 /// A subscription query cannot filter on EventRecordID: Windows accepts such a query and then delivers nothing
@@ -45,21 +46,19 @@ public partial class EventLogProvider
         return record?.Bookmark;
     }
 
-    private void Subscribe(string logName, long? lastRecordId, CancellationToken cancellationToken)
+    /// <param name="lastRecordId">The last record the read processed; null when it processed none.</param>
+    /// <param name="channelWasEmpty">The read saw no records at all: every record in the channel now is new.</param>
+    private void Subscribe(string logName, long? lastRecordId, bool channelWasEmpty, CancellationToken cancellationToken)
     {
         if (!SubscribeToNewRecords || cancellationToken.IsCancellationRequested)
             return;
 
         var state = new SubscriptionState(logName);
         _subscriptionStates[logName] = state;
+        EventLogWatcher? watcher = null;
         try
         {
-            // After the bookmark, records written since the read are delivered too; without one (empty channel, or the
-            // record is gone) only records written from now on are, and a gap is possible, so it is reported.
-            var bookmark = lastRecordId is long id ? ReadBookmark(logName, id) : null;
-            if (lastRecordId is not null && bookmark is null)
-                state.Fail("The last record read is gone; records written between the read and the subscription may be missing.");
-            var watcher = new EventLogWatcher(new EventLogQuery(logName, PathType.LogName, "*"), bookmark, readExistingEvents: false);
+            watcher = CreateWatcher(logName, lastRecordId, channelWasEmpty, state);
             watcher.EventRecordWritten += (_, args) => OnSubscribedRecord(state, args);
             lock (_subscriptions)
             {
@@ -74,9 +73,27 @@ public partial class EventLogProvider
         }
         catch (Exception ex) when (ex is EventLogException or UnauthorizedAccessException or InvalidOperationException)
         {
+            watcher?.Dispose();
             state.Fail(ex.Message);
             CollectionWarnings.Add($"EventLog: cannot watch {logName} for new records — {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// After the bookmark, records written since the read are delivered too. An empty channel is read from its start
+    /// instead, which is the same thing. Without either (the last record is gone) only records written from now on
+    /// are delivered, so the possible gap is reported.
+    /// </summary>
+    private static EventLogWatcher CreateWatcher(string logName, long? lastRecordId, bool channelWasEmpty, SubscriptionState state)
+    {
+        var query = new EventLogQuery(logName, PathType.LogName, "*");
+        if (lastRecordId is null && channelWasEmpty)
+            return new EventLogWatcher(query, bookmark: null, readExistingEvents: true);
+        var bookmark = lastRecordId is long id ? ReadBookmark(logName, id) : null;
+        if (bookmark is null)
+            state.Warn("the last record read is gone (the channel was cleared or wrapped); records written between the read "
+                       + "and the subscription may be missing");
+        return new EventLogWatcher(query, bookmark, readExistingEvents: false);
     }
 
     private void OnSubscribedRecord(SubscriptionState state, EventRecordWrittenEventArgs args)
@@ -84,18 +101,20 @@ public partial class EventLogProvider
         if (args.EventException is { } error)
         {
             state.RecordFailed(error.Message);
+            state.Warn("the subscription reported an error (" + error.Message + "); new records may not arrive");
             return;
         }
         using var record = args.EventRecord;
         if (record is null)
             return;
+        // Runs on a thread-pool thread: anything escaping here would end the process, so every failure is counted.
         try
         {
             lock (_recordLock)
                 ProcessEventRecord(record, state.Channel);
             state.RecordReceived();
         }
-        catch (Exception ex) when (ex is EventLogException or InvalidOperationException or FormatException or ArgumentException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             state.RecordFailed(ex.Message);
         }
@@ -126,6 +145,7 @@ public partial class EventLogProvider
         private long _received;
         private long _failed;
         private string? _error;
+        private int _warned;
 
         public SubscriptionState(string channel) => Channel = channel;
 
@@ -140,6 +160,14 @@ public partial class EventLogProvider
         }
 
         public void Fail(string message) => Volatile.Write(ref _error, message);
+
+        /// <summary>Records the problem and tells the analyst once per channel, not only in the export manifest.</summary>
+        public void Warn(string message)
+        {
+            Fail(message);
+            if (Interlocked.Exchange(ref _warned, 1) == 0)
+                CollectionWarnings.Add($"EventLog: live subscription to {Channel}: {message}.");
+        }
 
         public LiveSubscriptionStatus ToStatus() =>
             new(Channel, Interlocked.Read(ref _received), Interlocked.Read(ref _failed), Volatile.Read(ref _error));

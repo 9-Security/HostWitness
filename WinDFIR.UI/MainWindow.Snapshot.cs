@@ -233,7 +233,8 @@ public partial class MainWindow
     {
         TimelineViewControl?.SetSnapshotIndex(index);
         DetectionsViewControl?.SetIndex(index);
-        SuspiciousNowViewControl?.SetIndex(index);
+        // Events restored from the last session were collected before this one started: not running now.
+        SuspiciousNowViewControl?.SetIndex(index, ReferenceEquals(index, _index) ? _liveSessionStartUtc : null);
     }
 
     private void CloseSnapshotMenuItem_Click(object sender, RoutedEventArgs e)

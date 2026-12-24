@@ -16,6 +16,8 @@ namespace WinDFIR.UI;
 public partial class MainWindow
 {
     private LiveSigmaMonitor? _liveSigma;
+    /// <summary>When this run's providers were set up; events collected before it were restored from the last session.</summary>
+    private DateTime _liveSessionStartUtc = DateTime.UtcNow;
     private long _liveSigmaHighOrAbove;
     private int _liveSigmaRefreshPending;
 
@@ -67,7 +69,7 @@ public partial class MainWindow
 
     internal static string FormatLiveSigmaStatus(LiveSigmaStats stats, long highOrAbove)
     {
-        if (stats.Error is not null && stats.EventsFailed == 0)
+        if (stats.Stopped)
             return "Live Sigma: stopped (" + WinDFIR.Core.TextSanitizer.ForDisplay(stats.Error, 200) + ")";
         if (!stats.RulesLoaded)
             return "Live Sigma: loading rules...";

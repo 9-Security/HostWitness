@@ -93,6 +93,8 @@ public partial class MainWindow
 
     private void OnDynamicViewsRefreshTimerTick()
     {
+        // Also when the host is quiet: the worker may finish a scan after the last event was flushed.
+        UpdateLiveSigmaStatus();
         if (!_isCollecting || _isDynamicPaused)
             return;
 

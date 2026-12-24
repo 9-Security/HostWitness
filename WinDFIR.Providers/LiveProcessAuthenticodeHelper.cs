@@ -102,27 +102,26 @@ internal static class LiveProcessAuthenticodeHelper
         }
     }
 
-    private static string MapWinVerifyHr(int hr)
+    /// <summary>WinVerifyTrust result → label. Tampered files and untrusted or revoked chains get their own labels, since
+    /// they weigh more than an unsigned file; anything unrecognised is kept as CheckFailed with the code.</summary>
+    internal static string MapWinVerifyHr(int hr) => unchecked((uint)hr) switch
     {
-        if (hr == 0)
-            return "Verified";
-
-        const int trustNoSignature = unchecked((int)0x800B0100);
-        const int trustSubjectFormUnknown = unchecked((int)0x800B0003);
-        const int trustSubjectNotTrusted = unchecked((int)0x800B0004);
-        const int nteBadSig = unchecked((int)0x80090006);
-        const int trustExplicitDistrust = unchecked((int)0x800B0111);
-
-        return hr switch
-        {
-            trustNoSignature => "NotSigned",
-            trustSubjectFormUnknown => "UnknownFormat",
-            trustSubjectNotTrusted => "NotTrusted",
-            nteBadSig => "BadSignature",
-            trustExplicitDistrust => "ExplicitDistrust",
-            _ => $"CheckFailed(0x{hr:X8})"
-        };
-    }
+        0 => "Verified",
+        0x800B0100 => "NotSigned",           // TRUST_E_NOSIGNATURE
+        0x800B0003 => "UnknownFormat",       // TRUST_E_SUBJECT_FORM_UNKNOWN
+        0x800B0004 => "NotTrusted",          // TRUST_E_SUBJECT_NOT_TRUSTED
+        0x80090006 => "BadSignature",        // NTE_BAD_SIGNATURE
+        0x80096010 => "BadSignature",        // TRUST_E_BAD_DIGEST: the file changed after signing
+        0x80096004 => "BadSignature",        // TRUST_E_CERT_SIGNATURE
+        0x800B0111 => "ExplicitDistrust",    // TRUST_E_EXPLICIT_DISTRUST
+        0x800B0109 => "NotTrusted",          // CERT_E_UNTRUSTEDROOT (self-signed or unknown root)
+        0x800B010A => "NotTrusted",          // CERT_E_CHAINING
+        0x800B010D => "NotTrusted",          // CERT_E_UNTRUSTEDTESTROOT
+        0x800B0110 => "NotTrusted",          // CERT_E_WRONG_USAGE
+        0x800B010C => "Revoked",             // CERT_E_REVOKED
+        0x800B0101 => "Expired",             // CERT_E_EXPIRED: no timestamp, certificate since expired
+        _ => $"CheckFailed(0x{hr:X8})"
+    };
 
     private static bool TryGetPublisherFromEmbeddedCert(string path, out string publisher)
     {

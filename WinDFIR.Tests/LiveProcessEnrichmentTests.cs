@@ -174,4 +174,36 @@ public class LiveProcessEnrichmentTests
         Assert.False(parentImg);
         Assert.False(auth);
     }
+
+    [Fact]
+    public void VersionInfo_IsTheLanguageNeutralOne_NotTheMuiSatellite()
+    {
+        // System32\cmd.exe is on every Windows; FileVersionInfo returns "Cmd.Exe.MUI" (and a translated description on
+        // a non-English system) because it reads the .mui file of the display language.
+        var cmd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+
+        var neutral = NeutralVersionInfo.TryRead(cmd);
+
+        Assert.NotNull(neutral);
+        Assert.Equal("Cmd.Exe", neutral!.OriginalFileName);
+        Assert.Equal("Windows Command Processor", neutral.Description);
+        Assert.Equal("Microsoft Corporation", neutral.Company);
+    }
+
+    [Theory]
+    [InlineData("Cmd.Exe.MUI", "Cmd.Exe")]
+    [InlineData("whoami.exe.mui", "whoami.exe")]
+    [InlineData("tool.exe", "tool.exe")]
+    public void StripMui(string name, string expected) => Assert.Equal(expected, NeutralVersionInfo.StripMui(name));
+
+    [Fact]
+    public void ParentCreatedAfterTheChild_IsAReusedPid()
+    {
+        var child = new DateTime(2026, 12, 24, 9, 0, 0, DateTimeKind.Utc);
+
+        Assert.True(LiveProcessProvider.IsLaterProcess(child.AddSeconds(5), child));
+        Assert.False(LiveProcessProvider.IsLaterProcess(child.AddMinutes(-5), child));
+        Assert.False(LiveProcessProvider.IsLaterProcess(null, child));     // unknown: keep the parent
+        Assert.False(LiveProcessProvider.IsLaterProcess(child, default));  // child time unknown
+    }
 }

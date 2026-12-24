@@ -1,6 +1,7 @@
 using WinDFIR.Core.Analysis;
 using WinDFIR.Core.Entities;
 using WinDFIR.Core.Triage;
+using WinDFIR.Providers;
 using WinDFIR.UI.ViewModels;
 using Xunit;
 
@@ -148,13 +149,108 @@ public class SuspiciousProcessesTests
         Assert.Single(lines, l => l.StartsWith("Signature:", StringComparison.Ordinal));
     }
 
-    private static ActivityEvent Start(uint pid, string name, string image, string signature) => new()
+    [Theory]
+    [InlineData(0x80096010u, SuspicionRules.BadSignature)]   // TRUST_E_BAD_DIGEST: tampered after signing
+    [InlineData(0x800B0109u, SuspicionRules.BadSignature)]   // CERT_E_UNTRUSTEDROOT: self-signed
+    [InlineData(0x800B010Cu, SuspicionRules.BadSignature)]   // CERT_E_REVOKED
+    [InlineData(0x800B0101u, SuspicionRules.WeakSignature)]  // CERT_E_EXPIRED
+    [InlineData(0x80092026u, SuspicionRules.WeakSignature)]  // anything else: could not be verified
+    public void FailedSignatureChecks_AreCounted(uint hresult, string expected)
+    {
+        var status = LiveProcessAuthenticodeHelper.MapWinVerifyHr(unchecked((int)hresult));
+
+        Assert.Contains(expected, Codes(Facts(@"C:\Users\bob\Downloads\tool.exe", signature: status)));
+    }
+
+    [Fact]
+    public void TamperedFile_WeighsMoreThanAnUnsignedOne()
+    {
+        int Score(string signature) => SuspicionRules.Assess(Facts(@"C:\Tools\tool.exe", signature: signature),
+            Array.Empty<string>(), Array.Empty<string>()).Sum(r => r.Weight);
+
+        Assert.True(Score(LiveProcessAuthenticodeHelper.MapWinVerifyHr(unchecked((int)0x80096010))) > Score("NotSigned"));
+    }
+
+    [Fact]
+    public void LiveSession_IgnoresProcessesRestoredFromTheLastSession()
+    {
+        var sessionStart = T0.AddDays(1);
+        var restored = Start(2000, "invoice.exe", @"C:\Users\bob\Downloads\invoice.exe", "NotSigned", collectedAt: T0);
+        var current = Start(2100, "new.exe", @"C:\Users\bob\Downloads\new.exe", "NotSigned", collectedAt: sessionStart.AddMinutes(1));
+        var events = new[] { restored, current };
+
+        var live = Assert.Single(SuspiciousProcesses.Rank(events, Array.Empty<ActivityEvent>(), Array.Empty<ActivityEvent>(), sessionStart));
+        Assert.Equal(2100, live.Facts.Pid);
+        Assert.Equal(1, SuspiciousProcesses.CountRunning(events, sessionStart));
+        Assert.Equal(2, SuspiciousProcesses.Rank(events, Array.Empty<ActivityEvent>(), Array.Empty<ActivityEvent>()).Count); // snapshot
+    }
+
+    [Fact]
+    public void CrossViewFinding_AboutAnEarlierProcessWithTheSamePid_IsNotAttached()
+    {
+        var current = Start(2000, "notepad2.exe", @"C:\Tools\notepad2.exe", "Verified");
+        var earlier = T0.AddMinutes(-30).ToFileTimeUtc();
+        var finding = LiveCrossView.ToEvent(
+            new LiveCrossViewFinding(LiveCrossView.ImageMissingOnDisk, 2000, "x", @"C:\Temp\gone.exe (PID 2000)", "d", earlier), T0);
+        var stopOfEarlier = Stop(new ProcessKey(1, 2000, T0.AddMinutes(-30)));
+
+        var ranked = SuspiciousProcesses.Rank(new[] { current, stopOfEarlier }, Array.Empty<ActivityEvent>(), new[] { finding });
+
+        Assert.Empty(ranked); // not on the new process, and the process it was about has exited
+    }
+
+    [Fact]
+    public void CrossViewFinding_WithTheSameCreateTime_IsAttached()
+    {
+        var current = Start(2000, "gone.exe", @"C:\Tools\gone.exe", "Verified");
+        var finding = LiveCrossView.ToEvent(
+            new LiveCrossViewFinding(LiveCrossView.ImageMissingOnDisk, 2000, "x", "gone.exe", "d", T0.ToFileTimeUtc()), T0.AddMinutes(1));
+
+        var row = Assert.Single(SuspiciousProcesses.Rank(new[] { current }, Array.Empty<ActivityEvent>(), new[] { finding }));
+        Assert.Same(current, row.StartEvent);
+        Assert.Contains(row.Reasons, r => r.Code == SuspicionRules.CrossView);
+    }
+
+    [Fact]
+    public void HiddenProcess_GetsARowOfItsOwn_PointingAtTheFinding()
+    {
+        var hidden = LiveCrossView.ToEvent(new LiveCrossViewFinding(LiveCrossView.HiddenFromProcessList, 6666, "1",
+            @"C:\ProgramData\x\svc.exe (PID 6666)", "d", T0.ToFileTimeUtc(), @"C:\ProgramData\x\svc.exe"), T0.AddMinutes(1));
+        var connection = LiveCrossView.ToEvent(new LiveCrossViewFinding(LiveCrossView.ConnectionOwnerNotListed, 6666, "TCP|a",
+            "TCP a (PID 6666)", "d"), T0.AddMinutes(1));
+
+        var row = Assert.Single(SuspiciousProcesses.Rank(Array.Empty<ActivityEvent>(), Array.Empty<ActivityEvent>(), new[] { hidden, connection }));
+
+        Assert.Equal(6666, row.Facts.Pid);
+        Assert.Equal("svc.exe", row.Name);
+        Assert.Equal(@"C:\ProgramData\x\svc.exe", row.Facts.ImagePath);
+        Assert.Equal(SuspicionLevel.High, row.Level);
+        Assert.Same(hidden, row.StartEvent);
+        Assert.Contains(row.Reasons, r => r.Code == SuspicionRules.CrossView && r.Text.Contains(LiveCrossView.ConnectionOwnerNotListed));
+        Assert.Contains("Started (UTC): 2026-12-24 09:00:00", SuspiciousNowViewModel.FormatDetails(row));
+    }
+
+    [Fact]
+    public void Summary_SaysWhenTheIndexDroppedEventsOrTheRefreshFailed()
+    {
+        Assert.DoesNotContain("dropped", SuspiciousNowViewModel.FormatSummary(10, 0, 1, 2, 3, 0, null));
+        Assert.Contains("dropped 500 old event(s)", SuspiciousNowViewModel.FormatSummary(10, 0, 1, 2, 3, 500, null));
+        Assert.Contains("Last refresh failed (boom)", SuspiciousNowViewModel.FormatSummary(10, 0, 1, 2, 3, 0, "boom"));
+    }
+
+    private static ActivityEvent Stop(ProcessKey key) => new()
+    {
+        Category = "Process", Action = "Stop", Timestamp = T0, SubjectProcess = key,
+        Evidence = new List<EvidenceRef> { new("LiveProcessProvider", $"PID:{key.ProcessId}") }, Fields = new Dictionary<string, object>()
+    };
+
+    private static ActivityEvent Start(uint pid, string name, string image, string signature, DateTime? collectedAt = null) => new()
     {
         Category = "Process",
         Action = "Start",
         Timestamp = T0,
         SubjectProcess = new ProcessKey(1, pid, T0),
-        Evidence = new List<EvidenceRef> { new("LiveProcessProvider", $"PID:{pid}") },
+        Evidence = new List<EvidenceRef> { new("LiveProcessProvider", $"PID:{pid}", null, collectedAt) },
         Fields = new Dictionary<string, object>
         {
             ["ProcessName"] = name,

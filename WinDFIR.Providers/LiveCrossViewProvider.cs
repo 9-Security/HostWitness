@@ -142,13 +142,22 @@ public class LiveCrossViewProvider : IProvider
         path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
 
     /// <summary>True only when the file system says the file or its folder does not exist (not for Access denied).</summary>
+    /// <remarks>
+    /// Asked with the <c>\\?\</c> prefix: without it, a path over 260 characters fails with "path not found" (the
+    /// process is not long-path aware), and Win32 would strip trailing dots and spaces from the name. Either would
+    /// report a file that is there as missing.
+    /// </remarks>
     internal static bool IsMissing(string path)
     {
-        if (GetFileAttributesW(path) != InvalidFileAttributes)
+        if (GetFileAttributesW(ExtendedLengthPath(path)) != InvalidFileAttributes)
             return false;
         var error = Marshal.GetLastWin32Error();
         return error is ErrorFileNotFound or ErrorPathNotFound;
     }
+
+    /// <summary>A drive path (see <see cref="IsCheckablePath"/>) as an extended-length path.</summary>
+    internal static string ExtendedLengthPath(string path) =>
+        path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path : @"\\?\" + path;
 
     private static List<OwnedConnection> Connections()
     {

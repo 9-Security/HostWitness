@@ -13,10 +13,10 @@ public partial class SuspiciousNowView : UserControl
 {
     private readonly SuspiciousNowViewModel _viewModel;
 
-    public SuspiciousNowView(IActivityIndex index)
+    public SuspiciousNowView(IActivityIndex index, DateTime? observedSince)
     {
         InitializeComponent();
-        _viewModel = new SuspiciousNowViewModel(index);
+        _viewModel = new SuspiciousNowViewModel(index, observedSince);
         DataContext = _viewModel;
         RowsDataGrid.ItemsSource = _viewModel.Rows;
     }
@@ -29,7 +29,7 @@ public partial class SuspiciousNowView : UserControl
     public void Refresh() => _viewModel.Refresh();
 
     /// <summary>Follow the index the Timeline shows (live index or open snapshot).</summary>
-    public void SetIndex(IActivityIndex index) => _viewModel.SetIndex(index);
+    public void SetIndex(IActivityIndex index, DateTime? observedSince) => _viewModel.SetIndex(index, observedSince);
 
     private void MinLevelComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

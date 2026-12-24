@@ -203,9 +203,11 @@ internal static class SigmaRuleParser
                 continue;
             }
 
-            var matcher = SigmaFieldMatcher.Compile(fieldSpec, ScalarValues(name, fieldSpec, valueNode));
+            var values = ScalarValues(name, fieldSpec, valueNode);
+            var matcher = SigmaFieldMatcher.Compile(fieldSpec, values);
             fields.Add(matcher.FieldName);
             fields.UnionWith(matcher.ReferencedFields);
+            fields.UnionWith(HashAlgorithmFields(matcher.FieldName, values));
             matchers.Add(matcher.Matches);
         }
 
@@ -219,6 +221,23 @@ internal static class SigmaRuleParser
             }
             return true;
         };
+    }
+
+    /// <summary>
+    /// Values of a <c>Hashes</c> field name their algorithm (<c>IMPHASH=...</c>, <c>SHA256=...</c>). Each one is
+    /// recorded as a pseudo-field such as <c>Hashes.IMPHASH</c>, so a source that computes only some algorithms can
+    /// tell which rules it can evaluate.
+    /// </summary>
+    internal static IEnumerable<string> HashAlgorithmFields(string fieldName, IReadOnlyList<string?> values)
+    {
+        if (!fieldName.Equals("Hashes", StringComparison.OrdinalIgnoreCase))
+            yield break;
+        foreach (var value in values)
+        {
+            var equals = value?.IndexOf('=') ?? -1;
+            if (equals > 0)
+                yield return "Hashes." + value![..equals].Trim().ToUpperInvariant();
+        }
     }
 
     private static List<string?> ScalarValues(string name, string fieldSpec, YamlNode valueNode) => valueNode switch

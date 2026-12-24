@@ -185,7 +185,7 @@ public class LiveProcessProvider : IProvider
             var parentPid = details?.ParentProcessId ?? GetParentProcessId(process.Id) ?? 0;
             var parentImagePath = string.Empty;
             var parentCommandLine = string.Empty;
-            if (parentPid > 0 && detailsMap != null && detailsMap.TryGetValue((uint)parentPid, out var parentRow))
+            if (ParentRow(detailsMap, parentPid, processKey.CreateTime) is { } parentRow)
             {
                 parentImagePath = parentRow.ExecutablePath ?? string.Empty;
                 parentCommandLine = parentRow.CommandLine ?? string.Empty;
@@ -426,6 +426,21 @@ public class LiveProcessProvider : IProvider
         return null;
     }
 
+    /// <summary>
+    /// The parent's row, or null when the parent PID now belongs to a process created after the child: the real
+    /// parent exited and Windows reused its PID, so that process's image and command line would be wrong.
+    /// </summary>
+    private static ProcessDetails? ParentRow(IReadOnlyDictionary<uint, ProcessDetails>? detailsMap, int parentPid, DateTime childCreateTime)
+    {
+        if (parentPid <= 0 || detailsMap is null || !detailsMap.TryGetValue((uint)parentPid, out var row))
+            return null;
+        return IsLaterProcess(row.CreationTimeUtc, childCreateTime) ? null : row;
+    }
+
+    internal static bool IsLaterProcess(DateTime? parentCreateUtc, DateTime childCreateTime) =>
+        parentCreateUtc is { } parent && childCreateTime != default
+        && parent.ToUniversalTime() > childCreateTime.ToUniversalTime();
+
     private static ImageVersionInfo? GetVersionInfo(string? imagePath)
     {
         if (string.IsNullOrWhiteSpace(imagePath))
@@ -439,9 +454,7 @@ public class LiveProcessProvider : IProvider
             if (!File.Exists(imagePath))
                 return null;
 
-            var info = FileVersionInfo.GetVersionInfo(imagePath);
-            var version = new ImageVersionInfo(info.CompanyName ?? string.Empty, info.OriginalFilename ?? string.Empty,
-                info.FileDescription ?? string.Empty, info.ProductName ?? string.Empty);
+            var version = ReadVersionInfo(imagePath);
             VersionCache[imagePath] = version;
             return version;
         }
@@ -449,6 +462,20 @@ public class LiveProcessProvider : IProvider
         {
             return null; // unreadable image: the start event is still produced without version fields
         }
+    }
+
+    /// <summary>
+    /// The language-neutral version strings, as Sysmon reports them. FileVersionInfo reads the localised resource
+    /// instead: on Windows 10 and later that is the .mui file of the display language, so OriginalFileName comes back
+    /// as "Cmd.Exe.MUI" and the description is translated, and Sigma conditions on those fields never match.
+    /// </summary>
+    private static ImageVersionInfo ReadVersionInfo(string imagePath)
+    {
+        if (NeutralVersionInfo.TryRead(imagePath) is { } neutral)
+            return new ImageVersionInfo(neutral.Company, neutral.OriginalFileName, neutral.Description, neutral.Product);
+        var info = FileVersionInfo.GetVersionInfo(imagePath);
+        return new ImageVersionInfo(info.CompanyName ?? string.Empty, NeutralVersionInfo.StripMui(info.OriginalFilename ?? string.Empty),
+            info.FileDescription ?? string.Empty, info.ProductName ?? string.Empty);
     }
 
     private static string? ComputeFileHash(string? imagePath)

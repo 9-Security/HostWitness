@@ -200,6 +200,48 @@ public class LiveCrossViewTests
         }
     }
 
+    [Fact]
+    public void ImageOverMaxPath_ThatExists_IsNotMissing()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "hw-longpath-" + Guid.NewGuid().ToString("N"));
+        var folder = root;
+        while (folder.Length < 300)
+            folder = Path.Combine(folder, new string('d', 40));
+        var file = Path.Combine(folder, "tool.exe");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllBytes(file, new byte[] { 0x4D, 0x5A });
+
+            Assert.True(file.Length > 260);
+            Assert.False(LiveCrossViewProvider.IsMissing(file));
+            Assert.True(LiveCrossViewProvider.IsMissing(Path.Combine(folder, "gone.exe")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(@"C:\Tools\a.exe", @"\\?\C:\Tools\a.exe")]
+    [InlineData(@"\\?\C:\Tools\a.exe", @"\\?\C:\Tools\a.exe")]
+    public void ExtendedLengthPath_AddsThePrefixOnce(string path, string expected) =>
+        Assert.Equal(expected, LiveCrossViewProvider.ExtendedLengthPath(path));
+
+    [Fact]
+    public void FindingEvent_CarriesTheProcessCreateTime_WhenKnown()
+    {
+        var created = new DateTime(2026, 12, 24, 9, 0, 0, DateTimeKind.Utc);
+        var withTime = LiveCrossView.ToEvent(new LiveCrossViewFinding(LiveCrossView.ImageMissingOnDisk, 2000, "x", "a", "d",
+            created.ToFileTimeUtc()), created.AddMinutes(1));
+        var without = LiveCrossView.ToEvent(new LiveCrossViewFinding(LiveCrossView.ConnectionOwnerNotListed, 2000, "x", "a", "d"),
+            created.AddMinutes(1));
+
+        Assert.Equal("2026-12-24T09:00:00.0000000Z", withTime.Fields[LiveCrossView.FieldProcessCreateTime]);
+        Assert.False(without.Fields.ContainsKey(LiveCrossView.FieldProcessCreateTime));
+    }
+
     private static class SelfDelete
     {
         private const int FileRenameInfo = 3;

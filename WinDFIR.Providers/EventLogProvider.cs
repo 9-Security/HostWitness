@@ -313,7 +313,7 @@ public partial class EventLogProvider : IOfflineSourceProvider, IProcessCreateCa
         _liveChannelReads.Enqueue(new LiveChannelRead(logName, stats.Processed, inLog, truncated,
             Completed: !stopped, Error: error, RecordsSkipped: stats.Skipped, Core: IsCoreChannel(logName)));
         if (error is null && !stopped)
-            Subscribe(logName, stats.LastRecordId, cancellationToken);
+            Subscribe(logName, stats.LastRecordId, channelWasEmpty: seen == 0, cancellationToken);
         return error is null;
     }
 

@@ -102,7 +102,6 @@ public partial class MainWindow
                     UpdateUiBackpressureStatus(nowUtc);
                 }
                 UpdateCollectionWarnings();
-                UpdateLiveSigmaStatus();
                 if (!_isDynamicPaused && DynamicTabControl?.SelectedItem == TimelineTab && TimelineViewControl != null)
                     TimelineViewControl.Refresh();
                 if (!_isDynamicPaused && DynamicTabControl?.SelectedItem == ProcessTab && ProcessViewControl != null)
