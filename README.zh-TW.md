@@ -25,6 +25,22 @@ HostWitness 在單一 Windows 主機上採集並關聯即時與離線取證證�
 - **鑑識優先預設**（離線 hive、Forensic Strict profile）；Live Registry 為實驗性、需手動開啟。
 - **選用的遠端採集 Agent**（`HostWitness.Agent`）：無介面採集，以結束代碼供自動化判斷；可發布到中央案件儲存庫（共用資料夾或需驗證的 HTTP intake 伺服器），用於多主機採集。自 2026-12-24 起為維護模式：只修錯誤和安全問題，不再增加功能——見文件。
 
+## HostWitness 與 Evidence Workbench
+
+nine-security 維護兩個搭配使用的工具：[9SEC Evidence Workbench](https://github.com/9-Security/Evidence-Workbench) 回答**事件影響範圍有多大**，HostWitness 回答**一台 Windows 主機上發生了什麼**。
+
+| | Evidence Workbench | HostWitness |
+|---|---|---|
+| 回答的問題 | 哪些主機受影響、攻擊者怎麼橫向移動、哪些證據沒收到 | 這台主機上發生了什麼、哪些活動可疑 |
+| 結論 | 只陳述事實；Guided Hunt 規則是界定範圍的提示，不是判定 | 偵測命中：Sigma 規則與關聯 hunt，集中在 Detections 分頁 |
+| 收集 | 可攜的現場收集工具（單一 exe，.NET Framework 4.5，Windows 7 以上） | 即時檢視執行中的主機；遠端採集 Agent 為維護模式 |
+| 範圍 | 多台主機：Windows，以及透過 UAC 收集的 Linux、macOS | 單一 Windows 10／11 主機 |
+
+- **用 Evidence Workbench**：現場收集、多台主機或 Linux／macOS、主機之間的關聯、案件交接。
+- **用 HostWitness**：在單一主機上跑 Sigma 規則和關聯 hunt、即時觀察主機、深入分析一台主機的時間軸。
+
+常見流程：先用 Evidence Workbench 收集並界定範圍，再用 HostWitness 打開重點主機。目前 HostWitness 可以從 File 選單逐一載入收集包裡的事件記錄（`EventLogs\*.evtx`）、`MFT_Dump.bin`、`Amcache.hve` 和 `SRUDB.dat`；一次打開整個收集包（含登錄檔 hive 和 Prefetch）在規劃中。
+
 ## 下載與驗證（SmartScreen 警告處理）
 
 發行版**尚未採用 EV 簽章**，Windows SmartScreen 會顯示「未知發行者」警告——**這是預期行為，不代表檔案有問題**。取證工具會讀取原始磁碟、dump 記憶體、操作特權，比一般程式更容易被 SmartScreen 或防毒標記。

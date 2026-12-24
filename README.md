@@ -26,6 +26,22 @@ HostWitness collects and correlates live and offline forensic artifacts on a sin
 - **Forensic-first defaults** (offline hive, strict profile); live registry is experimental and opt-in.
 - **Optional remote collection agent** (`HostWitness.Agent`): headless collection with exit codes for automation, publishing to a central case repository (shared folder or an authenticated HTTP intake server) for multi-host collection. In maintenance mode since 2026-12-24: bug and security fixes only, no new features — see the docs.
 
+## HostWitness and Evidence Workbench
+
+nine-security maintains two tools meant to be used together. [9SEC Evidence Workbench](https://github.com/9-Security/Evidence-Workbench) answers **how far an incident reaches**; HostWitness answers **what happened on one Windows host**.
+
+| | Evidence Workbench | HostWitness |
+|---|---|---|
+| Question it answers | Which hosts are in scope, how the attacker moved, what was not collected | What happened on this host, and which activity looks suspicious |
+| Conclusions | Facts only; its Guided Hunt rules are hints for scoping, not verdicts | Detections: Sigma rules and correlation hunts, gathered in the Detections tab |
+| Collection | Portable on-scene collector (one EXE, .NET Framework 4.5, Windows 7 and later) | Live view of the host it runs on; its remote collection agent is in maintenance mode |
+| Scope | Many hosts: Windows, plus Linux and macOS through UAC | One Windows 10/11 host |
+
+- **Use Evidence Workbench** to collect on scene, to work across many hosts or with Linux and macOS, to correlate hosts with each other, and to hand a case over.
+- **Use HostWitness** to run Sigma rules and correlation hunts on a host, to watch a live host, and to go through one host's timeline in depth.
+
+A typical case: collect with Evidence Workbench and scope the incident there, then open the hosts that matter in HostWitness. Today HostWitness loads the event logs (`EventLogs\*.evtx`), `MFT_Dump.bin`, `Amcache.hve` and `SRUDB.dat` of a collection one by one from its File menu; opening a whole collection in one step, registry hives and Prefetch included, is planned.
+
 ## Download & verify
 
 Released binaries are **not EV-signed yet**, so Windows SmartScreen will show an "unknown publisher" warning — this is expected and does not mean the file is unsafe. **Always verify the SHA-256 before running:**
