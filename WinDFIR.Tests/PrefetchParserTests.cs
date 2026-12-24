@@ -44,7 +44,7 @@ public class PrefetchParserTests
         Assert.Equal(new[] { T0.AddMinutes(5), T0, T0 }, record.RunTimesUtc);
     }
 
-    private static byte[] Header(int version, int metricsOffset)
+    internal static byte[] Header(int version, int metricsOffset)
     {
         var bytes = new byte[0x200];
         BitConverter.GetBytes(version).CopyTo(bytes, 0x00);

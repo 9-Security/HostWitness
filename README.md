@@ -40,7 +40,7 @@ nine-security maintains two tools meant to be used together. [9SEC Evidence Work
 - **Use Evidence Workbench** to collect on scene, to work across many hosts or with Linux and macOS, to correlate hosts with each other, and to hand a case over.
 - **Use HostWitness** to run Sigma rules and correlation hunts on a host, to watch a live host, and to go through one host's timeline in depth.
 
-A typical case: collect with Evidence Workbench and scope the incident there, then open the hosts that matter in HostWitness. Today HostWitness loads the event logs (`EventLogs\*.evtx`), `MFT_Dump.bin`, `Amcache.hve` and `SRUDB.dat` of a collection one by one from its File menu; opening a whole collection in one step, registry hives and Prefetch included, is planned.
+A typical case: collect with Evidence Workbench and scope the incident there, then open the hosts that matter in HostWitness. HostWitness reads the files of any collection from its File menu: the event logs (`EventLogs\*.evtx`), the registry hives (SYSTEM, SOFTWARE and the user hives, also under names like `NTUSER_<SID>.dat`), the Prefetch folder, `MFT_Dump.bin`, `Amcache.hve` and `SRUDB.dat`. You choose the files; HostWitness does not recognise collection layouts, which is Evidence Workbench's job.
 
 ## Download & verify
 

@@ -12,25 +12,47 @@ using RegistryKeyAbstraction = Registry.Abstractions.RegistryKey;
 namespace WinDFIR.Providers;
 
 /// <summary>
-/// Offline registry hive provider scaffold (read-only).
-/// Emits basic hive presence events to bootstrap offline parsing workflow.
-/// Supports VSS snapshot and optional raw disk read (AddRawHive) when offset/size are known.
+/// Offline registry hive provider (read-only). Live mode reads this system's SYSTEM, SOFTWARE and current-user hives,
+/// from a VSS snapshot when possible; <see cref="AddCollectedHive"/> instead reads hive files collected from any
+/// system (a KAPE tree, an Evidence Workbench collection, a manual copy), identified by file name or by the name stored
+/// in the hive. Supports an optional raw disk read (<see cref="AddRawHive"/>) when offset/size are known.
 /// </summary>
-public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
+public class OfflineHiveRegistryProvider : IOfflineSourceProvider, IHiveReplayReporter
 {
     public string Name => "OfflineHiveRegistryProvider";
     public event EventHandler<ActivityEvent>? EventProduced;
 
+    private const string ProfileListPath = @"Microsoft\Windows NT\CurrentVersion\ProfileList";
+
     private readonly List<string> _hivePaths = new();
+    private readonly List<string> _collectedHives = new();
     private readonly List<string> _rawTempFiles = new();
     private readonly System.Collections.Concurrent.ConcurrentQueue<HiveReplayResult> _hiveReplays = new();
+    private readonly OfflineFileResultLog _offlineResults = new();
     private VssSnapshotService? _snapshotService;
     private VssSnapshotContext? _snapshotContext;
+    private Task? _processing;
+
+    /// <summary>Where a hive came from, as written on its events.</summary>
+    private sealed record HiveSource(string Label, bool UsedSnapshot, string ConsistencyScope, string? User, string? UserSid,
+        string? UserSource = null);
+
+    /// <summary>Windows refuses registry keys nested deeper than 512 levels; a hive that has them was forged.</summary>
+    internal const int MaxKeyDepth = 512;
 
     public IReadOnlyList<string> HivePaths => _hivePaths.AsReadOnly();
 
     /// <inheritdoc />
     public IReadOnlyList<HiveReplayResult> HiveReplays => _hiveReplays.ToArray();
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> OfflineSourcePaths => _collectedHives.AsReadOnly();
+
+    /// <inheritdoc />
+    public Task OfflineCompletion => _collectedHives.Count > 0 && _processing != null ? _processing : Task.CompletedTask;
+
+    /// <inheritdoc />
+    public IReadOnlyList<OfflineFileResult> OfflineFileResults => _offlineResults.Snapshot();
 
     public void AddHivePath(string path)
     {
@@ -38,6 +60,17 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
         {
             _hivePaths.Add(path);
         }
+    }
+
+    /// <summary>
+    /// Registers a hive file collected from another system: SYSTEM, SOFTWARE, NTUSER.DAT or UsrClass.dat under any name
+    /// (<c>NTUSER_&lt;SID&gt;.dat</c>, <c>SYSTEM.hiv</c>). Once any is registered, the provider reads only these, without VSS.
+    /// Its <c>.LOG1</c>/<c>.LOG2</c> next to it are replayed when the hive is dirty.
+    /// </summary>
+    public void AddCollectedHive(string path)
+    {
+        if (!string.IsNullOrWhiteSpace(path))
+            _collectedHives.Add(path);
     }
 
     /// <summary>
@@ -87,75 +120,174 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
 
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
-        return Task.Run(() =>
+        if (_processing is { IsCompleted: false })
+            return _processing;
+        _processing = _collectedHives.Count > 0
+            ? Task.Run(() => ProcessCollected(cancellationToken), cancellationToken)
+            : Task.Run(() => ProcessLive(cancellationToken), cancellationToken);
+        return _processing;
+    }
+
+    /// <summary>Starts and waits for the read to finish (it has a definite end). For on-demand UI loads.</summary>
+    public Task RunToCompletionAsync(CancellationToken cancellationToken = default) => StartAsync(cancellationToken);
+
+    private void ProcessLive(CancellationToken cancellationToken)
+    {
+        _hiveReplays.Clear();
+        if (_snapshotContext == null && _snapshotService != null)
         {
-            _hiveReplays.Clear();
-            if (_snapshotContext == null && _snapshotService != null)
+            _snapshotContext = _snapshotService.TryCreateContextForPaths(_hivePaths, out var warning);
+            if (!string.IsNullOrWhiteSpace(warning))
+                EmitSnapshotWarning(warning);
+            if (_snapshotContext == null)
+                EmitSnapshotWarning("VSS snapshot unavailable; using live hive paths (run as Administrator and ensure Volume Shadow Copy service is running for snapshot support).");
+        }
+
+        var distinctPaths = _hivePaths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var snapshotCount = distinctPaths.Count(p => _snapshotContext?.HasSnapshotForPath(p) == true);
+        var consistencyScope = _snapshotContext == null
+            ? "SingleLive"
+            : (snapshotCount == 0 ? "SingleLive" : (snapshotCount == distinctPaths.Count ? "SingleSnapshot" : "Mixed"));
+        if (consistencyScope == "Mixed")
+            EmitSnapshotWarning("Mixed consistency: some hives from VSS snapshot, some from live paths; analysis may not be from a single point in time.");
+
+        foreach (var hivePath in distinctPaths)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return;
+
+            try
             {
-                _snapshotContext = _snapshotService.TryCreateContextForPaths(_hivePaths, out var warning);
-                if (!string.IsNullOrWhiteSpace(warning))
-                {
-                    EmitSnapshotWarning(warning);
-                }
-                if (_snapshotContext == null)
-                {
-                    EmitSnapshotWarning("VSS snapshot unavailable; using live hive paths (run as Administrator and ensure Volume Shadow Copy service is running for snapshot support).");
-                }
+                var resolvedPath = _snapshotContext?.ResolvePath(hivePath) ?? hivePath;
+                if (!File.Exists(resolvedPath))
+                    continue;
+
+                // A dirty hive's newest changes are only in its .LOG1/.LOG2: replay them (in memory).
+                var (hive, replay) = HiveLoader.Load(resolvedPath);
+                _hiveReplays.Enqueue(replay with { HivePath = hivePath });
+                if (replay.MayBeIncomplete)
+                    CollectionWarnings.Add($"OfflineHive: {Path.GetFileName(hivePath)}: {replay.Message}");
+                if (hive.Root == null)
+                    continue;
+
+                // Raw-disk hives are temp files: their kind comes from the name stored in the hive.
+                var hiveName = HiveFileKind.Classify(resolvedPath) ?? Path.GetFileName(hivePath);
+                var usedSnapshot = _snapshotContext != null && _snapshotContext.HasSnapshotForPath(hivePath);
+                var user = HiveFileKind.ProfileFolderFromPath(hivePath);
+                var source = new HiveSource(usedSnapshot ? "VSS" : "Live", usedSnapshot, consistencyScope,
+                    user, null, user is null ? null : "Path");
+                var (_, tooDeep) = EmitHive(hive.Root, hivePath, resolvedPath, hiveName, source, cancellationToken);
+                if (tooDeep > 0)
+                    CollectionWarnings.Add($"OfflineHive: {Path.GetFileName(hivePath)}: {TooDeepNote(tooDeep)}");
+            }
+            catch (Exception ex)
+            {
+                // One unreadable hive must not stop the others, but it must not vanish silently either.
+                CollectionWarnings.Add($"OfflineHive: {Path.GetFileName(hivePath)} could not be read: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the registered collected hives. SOFTWARE goes first so its ProfileList can name the user hives that
+    /// collectors save under a SID (<c>NTUSER_&lt;SID&gt;.dat</c>).
+    /// </summary>
+    private void ProcessCollected(CancellationToken cancellationToken)
+    {
+        _hiveReplays.Clear();
+        _offlineResults.Clear();
+        var hives = _collectedHives.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(path => (Path: path, Kind: HiveFileKind.Classify(path)))
+            .OrderBy(h => h.Kind == HiveFileKind.Software ? 0 : 1)
+            .ToList();
+        var profiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // The ProfileList names users only when it surely belongs to the same system as the user hives.
+        var useProfileList = hives.Count(h => h.Kind == HiveFileKind.Software) == 1;
+
+        foreach (var (path, kind) in hives)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return;
+            if (kind is null)
+            {
+                _offlineResults.Failed(path, 0, "not a hive this tool decodes: expected SYSTEM, SOFTWARE, NTUSER.DAT or UsrClass.dat (by file name or by the name stored in the hive)");
+                continue;
             }
 
-            var distinctPaths = _hivePaths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var snapshotCount = distinctPaths.Count(p => _snapshotContext?.HasSnapshotForPath(p) == true);
-            var consistencyScope = _snapshotContext == null
-                ? "SingleLive"
-                : (snapshotCount == 0 ? "SingleLive" : (snapshotCount == distinctPaths.Count ? "SingleSnapshot" : "Mixed"));
-            if (consistencyScope == "Mixed")
-                EmitSnapshotWarning("Mixed consistency: some hives from VSS snapshot, some from live paths; analysis may not be from a single point in time.");
-
-            foreach (var hivePath in distinctPaths)
+            try
             {
-                if (cancellationToken.IsCancellationRequested)
-                    return;
-
-                try
+                var (hive, replay) = HiveLoader.Load(path);
+                _hiveReplays.Enqueue(replay);
+                if (hive.Root == null)
                 {
-                    var resolvedPath = _snapshotContext?.ResolvePath(hivePath) ?? hivePath;
-                    if (!File.Exists(resolvedPath))
-                        continue;
-
-                    // A dirty hive's newest changes are only in its .LOG1/.LOG2: replay them (in memory).
-                    var (hive, replay) = HiveLoader.Load(resolvedPath);
-                    _hiveReplays.Enqueue(replay with { HivePath = hivePath });
-                    if (replay.MayBeIncomplete)
-                        CollectionWarnings.Add($"OfflineHive: {Path.GetFileName(hivePath)}: {replay.Message}");
-                    var root = hive.Root;
-
-                    if (root == null)
-                        continue;
-
-                    var hiveName = Path.GetFileName(hivePath);
-                    if (hiveName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
-                        hiveName = Path.GetFileNameWithoutExtension(hivePath);
-                    var usedSnapshot = _snapshotContext != null && _snapshotContext.HasSnapshotForPath(hivePath);
-                    var queries = GetHiveQueries(hiveName);
-
-                    foreach (var query in queries)
-                    {
-                        if (cancellationToken.IsCancellationRequested)
-                            return;
-
-                        foreach (var key in EnumerateKeys(root, query.Path, query.Recursive))
-                        {
-                            EmitKeyEvents(hivePath, resolvedPath, hiveName, key, query.Name, usedSnapshot, consistencyScope);
-                        }
-                    }
+                    _offlineResults.Failed(path, 0, "the hive has no root key");
+                    continue;
                 }
-                catch (Exception ex)
-                {
-                    // One unreadable hive must not stop the others, but it must not vanish silently either.
-                    CollectionWarnings.Add($"OfflineHive: {Path.GetFileName(hivePath)} could not be read: {ex.Message}");
-                }
+                if (kind == HiveFileKind.Software && useProfileList)
+                    ReadProfileFolders(hive.Root, profiles);
+                var (source, userNote) = CollectedSource(path, kind, useProfileList ? profiles : null);
+                var (emitted, tooDeep) = EmitHive(hive.Root, path, path, kind, source, cancellationToken);
+                var notes = new[] { replay.MayBeIncomplete ? replay.Message : null, userNote, tooDeep > 0 ? TooDeepNote(tooDeep) : null }
+                    .Where(n => n is not null);
+                _offlineResults.Parsed(path, emitted, string.Join("; ", notes) is { Length: > 0 } w ? w : null, tooDeep);
             }
-        }, cancellationToken);
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _offlineResults.Failed(path, 0, ex.Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A user hive's profile folder: from where it was kept, else from its SID and the ProfileList
+    /// (<paramref name="profiles"/> is null when the load had no single SOFTWARE hive). The note says why no user was named.
+    /// </summary>
+    private static (HiveSource Source, string? Note) CollectedSource(string path, string kind, IReadOnlyDictionary<string, string>? profiles)
+    {
+        if (kind is not (HiveFileKind.NtUser or HiveFileKind.UsrClass))
+            return (new HiveSource("Collected", false, "Collected", null, null), null);
+        var sid = HiveFileKind.SidFromName(path);
+        if (HiveFileKind.ProfileFolderFromPath(path) is { } kept)
+            return (new HiveSource("Collected", false, "Collected", kept, sid, "Path"), null);
+        if (sid is null)
+            return (new HiveSource("Collected", false, "Collected", null, null), "user not known: the file is neither at its profile folder nor named with a SID");
+        if (profiles is null)
+            return (new HiveSource("Collected", false, "Collected", null, sid), "user not named: load exactly one SOFTWARE hive of the same system together with it");
+        return profiles.TryGetValue(sid, out var folder)
+            ? (new HiveSource("Collected", false, "Collected", folder, sid, "ProfileList"), null)
+            : (new HiveSource("Collected", false, "Collected", null, sid), "user not named: its SID is not in the SOFTWARE hive's ProfileList");
+    }
+
+    private static string TooDeepNote(int keys) =>
+        $"{keys:N0} key(s) nested deeper than {MaxKeyDepth} levels not read (Windows does not create such keys; the hive may be forged)";
+
+    /// <summary>SID → profile folder name, from SOFTWARE's ProfileList (<c>ProfileImagePath</c> = <c>C:\Users\bob</c>).</summary>
+    private static void ReadProfileFolders(RegistryKeyAbstraction root, Dictionary<string, string> profiles)
+    {
+        if (FindKey(root, ProfileListPath) is not { } list)
+            return;
+        foreach (var profile in list.SubKeys)
+        {
+            var image = profile.Values.FirstOrDefault(v => v.ValueName.Equals("ProfileImagePath", StringComparison.OrdinalIgnoreCase));
+            if (HiveFileKind.ProfileFolderName(image?.ValueData?.ToString()) is { } folder)
+                profiles[profile.KeyName] = folder;
+        }
+    }
+
+    /// <summary>Emits the events of every query for <paramref name="hiveName"/>; returns how many, and how many keys were too deep to read.</summary>
+    private (int Emitted, int TooDeep) EmitHive(RegistryKeyAbstraction root, string hivePath, string resolvedPath, string hiveName,
+        HiveSource source, CancellationToken cancellationToken)
+    {
+        var emitted = 0;
+        var depth = new TraversalLimit();
+        foreach (var query in GetHiveQueries(hiveName))
+        {
+            if (cancellationToken.IsCancellationRequested)
+                break;
+            foreach (var key in EnumerateKeys(root, query.Path, query.Recursive, depth))
+                emitted += EmitKeyEvents(hivePath, resolvedPath, hiveName, key, query.Name, source);
+        }
+        return (emitted, depth.TooDeep);
     }
 
     public Task StopAsync(CancellationToken cancellationToken = default)
@@ -243,30 +375,44 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
     }
 
     /// <summary>Enumerates keys under path without building a full list; yields one-by-one to reduce memory for large subtrees.</summary>
-    private static IEnumerable<RegistryKeyAbstraction> EnumerateKeys(RegistryKeyAbstraction root, string path, bool recursive)
+    /// <summary>Counts the keys a traversal left out for being nested too deep.</summary>
+    internal sealed class TraversalLimit
+    {
+        public int TooDeep { get; set; }
+    }
+
+    private static IEnumerable<RegistryKeyAbstraction> EnumerateKeys(RegistryKeyAbstraction root, string path, bool recursive,
+        TraversalLimit limit)
     {
         var startKey = FindKey(root, path);
         if (startKey == null)
-            yield break;
-
-        if (recursive)
-        {
-            foreach (var k in TraverseYield(startKey))
-                yield return k;
-        }
-        else
-        {
-            yield return startKey;
-        }
+            return Array.Empty<RegistryKeyAbstraction>();
+        return recursive ? Traverse(startKey, k => k.SubKeys, limit) : new[] { startKey };
     }
 
-    private static IEnumerable<RegistryKeyAbstraction> TraverseYield(RegistryKeyAbstraction key)
+    /// <summary>
+    /// The key and everything under it, parents first and subkeys in stored order, at most <see cref="MaxKeyDepth"/>
+    /// levels down. An explicit stack instead of recursion: a forged hive with very deep nesting must not overflow the
+    /// thread's stack, which would end the process.
+    /// </summary>
+    internal static IEnumerable<T> Traverse<T>(T start, Func<T, IReadOnlyList<T>> subKeys, TraversalLimit limit)
     {
-        yield return key;
-        foreach (var subKey in key.SubKeys)
+        var stack = new Stack<(T Key, int Depth)>();
+        stack.Push((start, 0));
+        while (stack.Count > 0)
         {
-            foreach (var k in TraverseYield(subKey))
-                yield return k;
+            var (key, depth) = stack.Pop();
+            yield return key;
+            var children = subKeys(key);
+            if (children.Count == 0)
+                continue;
+            if (depth >= MaxKeyDepth)
+            {
+                limit.TooDeep += children.Count;
+                continue;
+            }
+            for (var i = children.Count - 1; i >= 0; i--)
+                stack.Push((children[i], depth + 1));
         }
     }
 
@@ -289,8 +435,9 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
         return current;
     }
 
-    private void EmitKeyEvents(string hivePath, string resolvedPath, string hiveName, RegistryKeyAbstraction key, string queryName, bool usedSnapshot, string consistencyScope)
+    private int EmitKeyEvents(string hivePath, string resolvedPath, string hiveName, RegistryKeyAbstraction key, string queryName, HiveSource source)
     {
+        var emitted = 0;
         var keyPath = $"{hiveName}\\{key.KeyPath}";
         var keyTime = key.LastWriteTime?.UtcDateTime ?? DateTime.UtcNow;
 
@@ -303,11 +450,18 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
             ["QueryName"] = queryName,
             ["Mode"] = "Offline",
             ["Parser"] = "Registry",
-            ["OfflineHiveSource"] = usedSnapshot ? "VSS" : "Live",
-            ["ConsistencyScope"] = consistencyScope
+            ["OfflineHiveSource"] = source.Label,
+            ["ConsistencyScope"] = source.ConsistencyScope
         };
-        if (usedSnapshot && _snapshotContext != null)
+        if (source.UsedSnapshot && _snapshotContext != null)
             baseFields["SnapshotTimeUtc"] = _snapshotContext.CreationTimeUtc;
+        // Whose hive this is: several users' NTUSER.DAT give the same key paths.
+        if (source.User is not null)
+            baseFields["HiveUser"] = source.User;
+        if (source.UserSid is not null)
+            baseFields["HiveUserSid"] = source.UserSid;
+        if (source.UserSource is not null)
+            baseFields["HiveUserSource"] = source.UserSource;
 
         foreach (var value in key.Values)
         {
@@ -336,8 +490,10 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
                 valueText))
             {
                 EventProduced?.Invoke(this, evt);
+                emitted++;
             }
         }
+        return emitted;
     }
 
     /// <summary>
@@ -490,7 +646,7 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
             Category = "Registry",
             Action = "Query",
             Timestamp = primaryTimestamp,
-            Summary = summary,
+            Summary = TextSanitizer.ForDisplay(summary, 2048),
             ObjectRegistry = new WinDFIR.Core.Entities.RegistryKey(registryObjectKeyPathFull),
             Evidence = new List<EvidenceRef>
             {
@@ -575,13 +731,16 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
         }
     }
 
-    private static string ExtractControlSetFromKeyPath(string relativeKeyPath)
+    /// <summary>
+    /// The <c>ControlSetNNN</c> a key is under. Key paths from a hive start with the root key's name
+    /// (<c>ROOT\ControlSet001\…</c>), so the first two segments are looked at.
+    /// </summary>
+    internal static string ExtractControlSetFromKeyPath(string relativeKeyPath)
     {
         if (string.IsNullOrEmpty(relativeKeyPath))
             return string.Empty;
-        var slash = relativeKeyPath.IndexOf('\\');
-        var head = slash > 0 ? relativeKeyPath[..slash] : relativeKeyPath;
-        return head.StartsWith("ControlSet", StringComparison.OrdinalIgnoreCase) ? head : string.Empty;
+        return relativeKeyPath.Split('\\', 3).Take(2)
+            .FirstOrDefault(s => s.StartsWith("ControlSet", StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
     }
 
     private void EmitSnapshotWarning(string warning)

@@ -140,6 +140,46 @@ public partial class MainWindow
             refreshEventLogView: false,
             (_, added) => $"Parsed Amcache hive; added {added} entr(ies) to the current session (inventoried files and installed programs, tagged Mode=Offline, Parser=Amcache).\n\nAn Amcache entry shows Windows saw the file; it is not proof that it ran.");
 
+    private async void LoadRegistryHivesMenuItem_Click(object sender, RoutedEventArgs e) =>
+        await LoadOfflineSourceAsync(
+            "Load Registry Hives", "Load registry hives failed",
+            new OpenFileDialog
+            {
+                Title = "Load collected registry hives (SYSTEM, SOFTWARE, NTUSER.DAT, UsrClass.dat)",
+                Filter = "Registry hives|SYSTEM;SOFTWARE;NTUSER*.DAT;USRCLASS*.DAT;*.hiv|All files (*.*)|*.*",
+                Multiselect = true,
+                CheckFileExists = true
+            },
+            files =>
+            {
+                var provider = new OfflineHiveRegistryProvider();
+                foreach (var file in files)
+                    provider.AddCollectedHive(file);
+                return (provider, provider.RunToCompletionAsync);
+            },
+            refreshEventLogView: false,
+            (count, added) => $"Read {count} hive file(s); added {added} registry value event(s) to the current session (tagged Mode=Offline, OfflineHiveSource=Collected).\n\n"
+                + "Load SOFTWARE together with user hives saved under a SID (NTUSER_<SID>.dat) so their user can be named. Run the Detection Scan (Sigma + hunts) to correlate them with execution evidence.");
+
+    private async void LoadPrefetchFolderMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isLongOpRunning)
+            return;
+        var dialog = new OpenFolderDialog { Title = "Select a collected Prefetch folder (*.pf)" };
+        if (dialog.ShowDialog(this) != true)
+            return;
+        await RunOfflineSourceAsync(
+            "Load Prefetch Folder", "Load Prefetch folder failed", new[] { dialog.FolderName },
+            folders =>
+            {
+                var provider = new PrefetchProvider();
+                provider.AddFolder(folders[0]);
+                return (provider, provider.RunToCompletionAsync);
+            },
+            refreshEventLogView: false,
+            (_, added) => $"Added {added} Prefetch file(s) to the current session (tagged Mode=Offline): program, run count and up to 8 run times each. Run the Detection Scan (Sigma + hunts) to use them as execution evidence.");
+    }
+
     private async void LoadMftMenuItem_Click(object sender, RoutedEventArgs e) =>
         await LoadOfflineSourceAsync(
             "Load MFT", "Load MFT failed",

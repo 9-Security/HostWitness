@@ -25,6 +25,13 @@ public class PrefetchRecord
 
 public static class PrefetchParser
 {
+    /// <summary>Largest decompressed Prefetch content accepted; real files decompress to well under 1 MB.</summary>
+    internal const int MaxDecompressedBytes = 16 * 1024 * 1024;
+
+    /// <summary>Longest referenced path kept (the Windows path limit); longer strings are not paths.</summary>
+    internal const int MaxPathChars = 32_767;
+
+    /// <summary>Reads and parses a .pf file; null when it is missing, unreadable or not a Prefetch file.</summary>
     public static PrefetchRecord? Parse(string filePath)
     {
         if (!File.Exists(filePath))
@@ -35,11 +42,21 @@ public static class PrefetchParser
         {
             bytes = File.ReadAllBytes(filePath);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
         }
 
+        var info = new FileInfo(filePath);
+        return Parse(bytes, filePath, info.CreationTimeUtc, info.LastWriteTimeUtc, info.Length);
+    }
+
+    /// <summary>
+    /// Parses .pf content already read (so the caller can hash the same bytes); null when it is not a Prefetch file
+    /// this parser reads. File times and size are the caller's, from the same open.
+    /// </summary>
+    public static PrefetchRecord? Parse(byte[] bytes, string filePath, DateTime createdUtc, DateTime modifiedUtc, long fileSize)
+    {
         bytes = EnsureDecompressed(bytes);
         if (bytes.Length < 0x84)
             return null;
@@ -62,9 +79,9 @@ public static class PrefetchParser
         {
             PrefetchFileName = Path.GetFileName(filePath),
             PrefetchFilePath = filePath,
-            CreatedTimeUtc = File.GetCreationTimeUtc(filePath),
-            ModifiedTimeUtc = File.GetLastWriteTimeUtc(filePath),
-            FileSize = new FileInfo(filePath).Length,
+            CreatedTimeUtc = createdUtc,
+            ModifiedTimeUtc = modifiedUtc,
+            FileSize = fileSize,
             Version = version,
             ProcessExe = exeName
         };
@@ -72,7 +89,7 @@ public static class PrefetchParser
         var filenameStringsOffset = ReadInt32(bytes, 0x64);
         var filenameStringsSize = ReadInt32(bytes, 0x68);
         if (filenameStringsOffset > 0 && filenameStringsSize > 0 &&
-            filenameStringsOffset + filenameStringsSize <= bytes.Length)
+            (long)filenameStringsOffset + filenameStringsSize <= bytes.Length)
         {
             var list = ReadUnicodeStringList(bytes, filenameStringsOffset, filenameStringsSize);
             record.ReferencedFiles = list;
@@ -161,7 +178,7 @@ public static class PrefetchParser
         var raw = Encoding.Unicode.GetString(bytes, offset, size);
         return raw.Split('\0', StringSplitOptions.RemoveEmptyEntries)
             .Select(s => s.Trim())
-            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Where(s => !string.IsNullOrWhiteSpace(s) && s.Length <= MaxPathChars)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -197,8 +214,7 @@ public static class PrefetchParser
         var hasChecksum = (algorithm & 0x80) != 0;
         var compressionFormat = (ushort)(algorithm & 0x7F);
         var uncompressedSize = BitConverter.ToInt32(bytes, 4);
-        const int maxUncompressedSize = 100 * 1024 * 1024;
-        if (uncompressedSize <= 0 || uncompressedSize > maxUncompressedSize)
+        if (uncompressedSize <= 0 || uncompressedSize > MaxDecompressedBytes)
             return bytes;
 
         var dataOffset = 8 + (hasChecksum ? 4 : 0);

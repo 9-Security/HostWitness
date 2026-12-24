@@ -678,8 +678,9 @@ public class SnapshotExporter : ISnapshotExporter
                string.Equals(fileName, "SAM", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(fileName, "SECURITY", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(fileName, "DEFAULT", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(fileName, "NTUSER.DAT", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(fileName, "USRCLASS.DAT", StringComparison.OrdinalIgnoreCase) ||
+               // User hives, also as collectors name them (Evidence Workbench: NTUSER_<SID>.dat, UsrClass_<SID>.dat).
+               (fileName.StartsWith("NTUSER", StringComparison.OrdinalIgnoreCase) && fileName.EndsWith(".DAT", StringComparison.OrdinalIgnoreCase)) ||
+               (fileName.StartsWith("USRCLASS", StringComparison.OrdinalIgnoreCase) && fileName.EndsWith(".DAT", StringComparison.OrdinalIgnoreCase)) ||
                string.Equals(fileName, "AMCACHE.HVE", StringComparison.OrdinalIgnoreCase);
     }
 

@@ -39,7 +39,7 @@ nine-security 維護兩個搭配使用的工具：[9SEC Evidence Workbench](http
 - **用 Evidence Workbench**：現場收集、多台主機或 Linux／macOS、主機之間的關聯、案件交接。
 - **用 HostWitness**：在單一主機上跑 Sigma 規則和關聯 hunt、即時觀察主機、深入分析一台主機的時間軸。
 
-常見流程：先用 Evidence Workbench 收集並界定範圍，再用 HostWitness 打開重點主機。目前 HostWitness 可以從 File 選單逐一載入收集包裡的事件記錄（`EventLogs\*.evtx`）、`MFT_Dump.bin`、`Amcache.hve` 和 `SRUDB.dat`；一次打開整個收集包（含登錄檔 hive 和 Prefetch）在規劃中。
+常見流程：先用 Evidence Workbench 收集並界定範圍，再用 HostWitness 打開重點主機。HostWitness 可以從 File 選單讀任何收集包裡的檔案：事件記錄（`EventLogs\*.evtx`）、登錄檔 hive（SYSTEM、SOFTWARE 和使用者 hive，`NTUSER_<SID>.dat` 這類名稱也可以）、Prefetch 資料夾、`MFT_Dump.bin`、`Amcache.hve` 和 `SRUDB.dat`。檔案由你挑選；HostWitness 不辨識收集包的目錄結構，那是 Evidence Workbench 的工作。
 
 ## 下載與驗證（SmartScreen 警告處理）
 

@@ -244,9 +244,15 @@ public static class PersistenceEvidence
     private static string Value(ActivityEvent e) =>
         Text(e, "ValueText") is { Length: > 0 } text ? text : OfflineValueDecoder.DecodeUtf16(Text(e, "ValueData"));
 
-    /// <summary>Profile folder name of an <c>NTUSER.DAT</c> hive (<c>C:\Users\bob\NTUSER.DAT</c> → bob).</summary>
+    /// <summary>
+    /// Profile folder name of a user hive: the hive provider's <c>HiveUser</c> (it also resolves collected
+    /// <c>NTUSER_&lt;SID&gt;.dat</c> files through the ProfileList), else the folder of an <c>NTUSER.DAT</c> path
+    /// (<c>C:\Users\bob\NTUSER.DAT</c> → bob).
+    /// </summary>
     private static string? HiveUser(ActivityEvent e)
     {
+        if (Text(e, "HiveUser") is { Length: > 0 } user)
+            return user;
         var hive = Text(e, "HivePath");
         if (!hive.EndsWith("NTUSER.DAT", StringComparison.OrdinalIgnoreCase))
             return null;
