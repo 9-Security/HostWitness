@@ -6,6 +6,8 @@
 
 > 範圍註記：自 v1.3.0 起，`HostWitness.Agent` 為正式發布功能，支援採集後以 `--repo` 將已驗證的 bundle 發布到中央 case repository（檔案系統或 HTTP intake）。工具本身**不含**遠端部署機制（需自行以既有管理工具複製與執行），標準化採集流程見 [多主機採集SOP.md](多主機採集SOP.md)；遠端部署的實機驗證尚未完成（`TECH_DEBT.md` §13）。
 
+> 維護狀態：Agent、中央案件儲存庫和 HTTP intake 伺服器自 2026-12-24 起為**維護模式**：只修錯誤和安全問題，不再增加功能。
+
 ## 建置與發布
 
 ```powershell
@@ -302,4 +304,4 @@ robocopy \\TARGET_PC\C$\Collect D:\Snapshots\TARGET_PC /E /MIR /R:2 /W:5
 
 ---
 
-**文件更新**：2026-12-23（新增 `--amcache`、`--mft` 與 `Amcache` provider；離線 hive 會重播交易紀錄）；2026-12-23（參數檢查：不認得的選項與無效參數在採集前拒絕、新增 `--help`；標準化採集流程改見 `多主機採集SOP.md`）；2026-12-05（停止 provider 設上限，卡住的 provider 被放棄而非讓 Agent 卡死）；2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。
+**文件更新**：2026-12-24（Agent 進入維護模式）；2026-12-23（新增 `--amcache`、`--mft` 與 `Amcache` provider；離線 hive 會重播交易紀錄）；2026-12-23（參數檢查：不認得的選項與無效參數在採集前拒絕、新增 `--help`；標準化採集流程改見 `多主機採集SOP.md`）；2026-12-05（停止 provider 設上限，卡住的 provider 被放棄而非讓 Agent 卡死）；2026-12-05（security review 修正：結束代碼 `5` 涵蓋 index 淘汰、匯出上限、核心頻道無法讀取或不存在、無法解碼的記錄；頻道不存在也會記錄；輸出過濾控制字元；`--offline-timeout` 範圍；`collectionWarnings` 上限）；2026-12-05（live 事件記錄改讀最新 20,000 筆、記錄每頻道涵蓋範圍、Agent 等待讀取完成、結束代碼 `5` 涵蓋 live 讀取中止）；2026-12-05（結束代碼 `5` 離線證據不完整；`RunCollectAndCopy.ps1` 對應處理）；2026-12-05（離線檔採集前檢查、逐檔結果、離線 evtx 不再受 20,000 筆上限、`collectionWarnings`、`indexEvictedEvents`）；2026-12-05（離線檔解析到底、`--offline-timeout`、manifest `offlineSources`；先前 `--evtx` 會被採集秒數截斷）；2026-06-19（新增「採集來源一覽」逐 provider 詳列來源路徑/機碼/權限；補正 `--providers=` 名稱清單與 `--evtx/--srum/--bits/--wmi/--repo/--repo-token` 參數；補結束代碼 `3`＝repo 發布失敗）；2026-03-20（補充結束代碼 0/1/2、停止失敗不匯出之行為）；先前版本見歷史條目與根目錄 README。

@@ -1,6 +1,6 @@
 # 技術債與架構備忘 (Technical Debt)
 
-本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 **v1.5.1** 程式現況。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
+本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 `main` 的程式現況（v1.5.1 之後，尚未發布的變更見 `變更摘要.md`）。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
 
 **處理狀態摘要**
 
@@ -266,7 +266,9 @@
 
 ---
 
-## 13. Agent 遠端部署實機驗證（⏳ 待執行）
+## 13. Agent 遠端部署實機驗證（⏸ 暫停：Agent 凍結，2026-12-24）
+
+**狀態（2026-12-24）**：Agent、中央案件儲存庫和 HTTP intake 伺服器自 2026-12-24 起為**維護模式**：只修錯誤和安全問題，不再增加功能。這一輪實機驗證因此不再是發布新版本的前提；發布時在文件寫明「多主機採集未經實機驗證」。若日後恢復開發 Agent，再照下面的待做清單執行。
 
 **現狀**：Agent 的採集、匯出、發布與 intake 都有自動化測試，但「派送到其他主機 → 以 HTTPS 發布 → 彙整主機收件」整條流程只在單機與實驗環境演練過。操作流程寫在 `docs\多主機採集SOP.md`，實驗環境的建置與還原腳本在 `scripts\lab\`。
 
@@ -307,4 +309,4 @@
 
 ---
 
-**文件更新**：2026-12-23（新增 §14 Amcache／MFT 進索引的已知缺口）；2026-12-23（新增 §13 遠端部署實機驗證；§7 建議 4 由已移除的 `待修復問題記錄.md` 移入）；2026-12-06（§6 第一階段：移除多餘空行、依功能拆成 partial 檔、合併四個離線載入處理）；2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）
+**文件更新**：2026-12-24（§13 暫停：Agent 凍結為維護模式；文件改為反映 `main`）；2026-12-23（新增 §14 Amcache／MFT 進索引的已知缺口）；2026-12-23（新增 §13 遠端部署實機驗證；§7 建議 4 由已移除的 `待修復問題記錄.md` 移入）；2026-12-06（§6 第一階段：移除多餘空行、依功能拆成 partial 檔、合併四個離線載入處理）；2026-12-05（§12 security review 後續修正）；2026-12-05（§12 已修正：live 讀最新記錄、涵蓋範圍與完成狀態、Agent 等待）；2026-12-05（§11 補強：逐檔結果、採集前檢查、離線 evtx 20,000 筆截斷；新增 §12 live 讀取最舊記錄）；2026-12-05（§11 已修正）；2026-12-05（Sigma 偵測與 EventLogProvider 修正列入已完成；新增 §11 Agent 離線 evtx 截斷）；2026-12-05（已完成項目：security review 後續修正）；2026-12-05（§7 snapshot `snapshotFormat` 強制檢查並更正先前「無格式版本」的誤記；移除已完成的優先 2 並重新編號）；2026-12-05（§7 SQLite 唯讀開啟與較新版本拒絕已修正）；2026-12-05（對齊 v1.3.1：重排中長期排程；新增 §6 MainWindow 過大、§7 匯出格式版本治理、§8 intake hardening、§9 ESE page size、§10 Obsolete API；§3 補 SQLite 匯出現況；更新 ARCHITECTURE 章節參照）；2026-03-20（寫入 Registry Live 正式決策；§3 Index 決策框架；`ShellLaunchHelper`；`RegistryLivePolicy`）；2026-03-19（專案狀態同步）；2026-03-05（§1 Live 非鑑識標示；§2 ViewRegistryService 抽出；§3 Session 還原；§4 Docking 預留；§5 P/Invoke 註解）

@@ -212,8 +212,8 @@ repository 的結構是 `<repository>\<主機名>\<collectionId>\`。`collection
 - token 是整個 intake 共用的，不綁定主機；repository 也沒有總容量上限（見 [CaseRepositoryIntake說明.md](CaseRepositoryIntake說明.md) §7）。
 - 同一個 NAT 或代理後方的主機共用速率和封鎖額度，其中一台失敗次數過多，會讓同一位址的其他主機一起被封鎖 15 分鐘。
 - live 採集會在受查主機上留下痕跡，事件記錄也只讀每個頻道最新的 20,000 筆（見 [LIMITATIONS.md](LIMITATIONS.md) §22a）。
-- 遠端部署目前只在實驗環境演練過，尚未完成 Win10、Win11、Server 的實機驗證；完成後會更新本文。
+- 遠端部署目前只在實驗環境演練過，尚未完成 Win10、Win11、Server 的實機驗證。Agent、中央案件儲存庫和 HTTP intake 伺服器自 2026-12-24 起為**維護模式**：只修錯誤和安全問題，不再增加功能。實機驗證已暫停。
 
 ---
 
-**文件更新**：2026-12-23（初版）。
+**文件更新**：2026-12-24（Agent 進入維護模式，實機驗證暫停）；2026-12-23（初版）。

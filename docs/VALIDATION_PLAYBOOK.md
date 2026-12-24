@@ -15,7 +15,7 @@ The biggest gap to "real-world trustworthy" is **validation breadth**: parsers a
 - At least one **non-English locale** (zh-TW already surfaced WMI/service-type quirks) and one EN-US.
 - A busy/real machine (many tasks/services) and a fresh install.
 
-**Wire it in:** the existing differential tests (`SrumDifferentialTests`, `JumpListDifferentialTests`) are corpus-pattern — they take an artifact + its reference CSV and assert agreement at scale (count + per-row multiset). For each new sample set, add a case pointing at its paths (or refactor to enumerate a `samples/<id>/` folder convention). A divergence = a parser bug to fix before trusting that artifact on that OS.
+**Wire it in:** the existing differential tests (`SrumDifferentialTests`, `JumpListDifferentialTests`, `MftStagingDifferentialTests`, `PrefetchDifferentialTests`, `ShimCacheDifferentialTests`; list below) are corpus-pattern — they take an artifact + its reference CSV and assert agreement at scale (count + per-row multiset). For each new sample set, add a case pointing at its paths (or refactor to enumerate a `samples/<id>/` folder convention). A divergence = a parser bug to fix before trusting that artifact on that OS.
 
 ## B. Positive-detection samples (prove detectors fire on real malice)
 

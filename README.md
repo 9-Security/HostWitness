@@ -24,7 +24,7 @@ HostWitness collects and correlates live and offline forensic artifacts on a sin
 - **Process memory dump** (minidump / full dump).
 - **Snapshot export** with bundle-local evidence (`raw/`) and a `hashes.txt` integrity manifest, so bundles are portable and independently verifiable. **Collection Trust** rates each opened snapshot (complete, truncated, copy failures, warnings) before you rely on it.
 - **Forensic-first defaults** (offline hive, strict profile); live registry is experimental and opt-in.
-- **Optional remote collection agent** (`HostWitness.Agent`): headless collection with exit codes for automation, publishing to a central case repository (shared folder or an authenticated HTTP intake server) for multi-host collection — see the docs.
+- **Optional remote collection agent** (`HostWitness.Agent`): headless collection with exit codes for automation, publishing to a central case repository (shared folder or an authenticated HTTP intake server) for multi-host collection. In maintenance mode since 2026-12-24: bug and security fixes only, no new features — see the docs.
 
 ## Download & verify
 

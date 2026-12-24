@@ -23,7 +23,7 @@ HostWitness 在單一 Windows 主機上採集並關聯即時與離線取證證�
 - **程序記憶體 dump**（minidump / full dump）。
 - **Snapshot 匯出**：證據改寫為 bundle-local `raw/` 路徑，附 `hashes.txt` 完整性清單，bundle 可攜且可獨立驗證。開啟 snapshot 時，**Collection Trust** 會先評估它是否完整（截斷、複製失敗、警告），再讓你依賴它。
 - **鑑識優先預設**（離線 hive、Forensic Strict profile）；Live Registry 為實驗性、需手動開啟。
-- **選用的遠端採集 Agent**（`HostWitness.Agent`）：無介面採集，以結束代碼供自動化判斷；可發布到中央案件儲存庫（共用資料夾或需驗證的 HTTP intake 伺服器），用於多主機採集——見文件。
+- **選用的遠端採集 Agent**（`HostWitness.Agent`）：無介面採集，以結束代碼供自動化判斷；可發布到中央案件儲存庫（共用資料夾或需驗證的 HTTP intake 伺服器），用於多主機採集。自 2026-12-24 起為維護模式：只修錯誤和安全問題，不再增加功能——見文件。
 
 ## 下載與驗證（SmartScreen 警告處理）
 
