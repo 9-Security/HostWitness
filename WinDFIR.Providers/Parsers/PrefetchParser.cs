@@ -119,8 +119,17 @@ public static class PrefetchParser
             }
         }
 
-        return runTimes.Distinct().OrderByDescending(t => t).ToList();
+        // Every filled slot, as stored: Windows sometimes writes the same time into two slots, and PECmd lists both.
+        // Consumers that need distinct runs (ExecutionEvidence) remove the repeats.
+        return runTimes.OrderByDescending(t => t).ToList();
     }
+
+    /// <summary>
+    /// Version 30 and later come in two layouts, told apart by where the file metrics array starts (offset 0x54): 0x130
+    /// (224-byte file information, run count at 0xD0) and 0x128 (216 bytes, run count at 0xC8; every Windows 11 24H2 file
+    /// in the validation sample). Checked against PECmd in <c>PrefetchDifferentialTests</c>.
+    /// </summary>
+    private const int NewFileInformationMetricsOffset = 0x128;
 
     private static int ReadRunCount(byte[] bytes, int version, int fallback)
     {
@@ -128,6 +137,7 @@ public static class PrefetchParser
         {
             10 or 13 or 15 or 17 => 0x90,
             23 => 0x98,
+            >= 30 when ReadInt32(bytes, 0x54) == NewFileInformationMetricsOffset => 0xC8,
             _ => 0xD0
         };
         if (offset + 4 > bytes.Length)
