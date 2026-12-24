@@ -1,0 +1,86 @@
+<UserControl x:Class="WinDFIR.UI.Views.SuspiciousNowView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="SuspiciousRowStyle" TargetType="DataGridRow">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding LevelText}" Value="high">
+                    <Setter Property="Background" Value="#FDE2E2"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding LevelText}" Value="medium">
+                    <Setter Property="Background" Value="#FFF1DC"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="2*" MinHeight="120"/>
+            <RowDefinition Height="5"/>
+            <RowDefinition Height="*" MinHeight="140"/>
+        </Grid.RowDefinitions>
+
+        <WrapPanel Grid.Row="0" Margin="5,5,5,0">
+            <StackPanel Orientation="Horizontal" Margin="0,0,10,4">
+                <TextBlock Text="Show:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                <ComboBox Name="MinLevelComboBox" MinWidth="120" SelectedIndex="1"
+                          SelectionChanged="MinLevelComboBox_SelectionChanged">
+                    <ComboBoxItem Content="High only" Tag="High"/>
+                    <ComboBoxItem Content="Medium and high" Tag="Medium"/>
+                    <ComboBoxItem Content="All" Tag="Low"/>
+                </ComboBox>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,10,4">
+                <TextBlock Text="Search:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                <TextBox Width="200" VerticalContentAlignment="Center"
+                         Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged, Delay=250}"
+                         ToolTip="Process name, image path, reason, or PID"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                <Button Content="Refresh" Click="RefreshButton_Click" Margin="0,0,5,0" Padding="8,1"
+                        ToolTip="Re-rank the running processes from what has been collected so far"/>
+                <Button Content="Show in Timeline" Click="ShowInTimelineButton_Click" Padding="8,1"
+                        IsEnabled="{Binding HasSelection}"
+                        ToolTip="Open the Timeline at this process's start (double-click a row does the same)"/>
+            </StackPanel>
+        </WrapPanel>
+        <TextBlock Grid.Row="1" Text="{Binding SummaryText}" Margin="7,0,5,4" Foreground="#444"
+                   TextTrimming="CharacterEllipsis"/>
+
+        <!-- Fixed column widths: the grid scrolls horizontally in a narrow pane instead of squeezing columns. -->
+        <DataGrid Name="RowsDataGrid" Grid.Row="2"
+                  AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="All" SelectionMode="Single"
+                  EnableRowVirtualization="True"
+                  RowStyle="{StaticResource SuspiciousRowStyle}"
+                  SelectedItem="{Binding Selected}"
+                  MouseDoubleClick="RowsDataGrid_MouseDoubleClick">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Level" Binding="{Binding LevelText}" Width="75"/>
+                <DataGridTextColumn Header="Score" Binding="{Binding Score}" Width="50"/>
+                <DataGridTextColumn Header="Process" Binding="{Binding Name}" Width="160"/>
+                <DataGridTextColumn Header="PID" Binding="{Binding Pid}" Width="60"/>
+                <DataGridTextColumn Header="Why" Binding="{Binding ReasonsText}" Width="520"/>
+                <DataGridTextColumn Header="Image" Binding="{Binding ImagePath}" Width="420"/>
+                <DataGridTextColumn Header="User" Binding="{Binding UserName}" Width="140"/>
+                <DataGridTextColumn Header="Signature" Binding="{Binding Signature}" Width="90"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <TextBlock Grid.Row="2" Margin="12,40,0,0" VerticalAlignment="Top" HorizontalAlignment="Left"
+                   Foreground="#666" FontStyle="Italic" TextWrapping="Wrap" MaxWidth="500" IsHitTestVisible="False"
+                   Text="{Binding EmptyReason}"
+                   Visibility="{Binding EmptyReason, Converter={StaticResource StringToVisibilityConverter}}"/>
+
+        <GridSplitter Grid.Row="3" Height="5" HorizontalAlignment="Stretch" Background="#DDDDDD" ShowsPreview="True"/>
+
+        <GroupBox Grid.Row="4" Header="Process Details" Margin="5" Padding="5">
+            <TextBox Text="{Binding DetailsText, Mode=OneWay}"
+                     IsReadOnly="True" IsUndoEnabled="False" TextWrapping="Wrap" AcceptsReturn="True"
+                     Background="Transparent" BorderThickness="0" FontFamily="Consolas" FontSize="11" Margin="5"
+                     VerticalScrollBarVisibility="Auto"/>
+        </GroupBox>
+    </Grid>
+</UserControl>

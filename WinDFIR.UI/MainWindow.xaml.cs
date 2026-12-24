@@ -160,6 +160,8 @@ public partial class MainWindow : Window
         var eventLogView = new EventLogView(_index);
         var detectionsView = new DetectionsView(_index);
         detectionsView.ShowSourceRequested += ShowDetectionSourceInTimeline;
+        var suspiciousNowView = new SuspiciousNowView(_index);
+        suspiciousNowView.ShowInTimelineRequested += ShowDetectionSourceInTimeline;
         var networkView = new NetworkView(_index);
         var liveStreamView = new LiveStreamView(_index);
         var browsingHistoryView = new BrowsingHistoryView(_index);
@@ -169,6 +171,7 @@ public partial class MainWindow : Window
         // Register views with registry (decouples view/detach state for future Docking; TECH_DEBT sections 2 and 4)
         _viewRegistry.RegisterDynamicView("Timeline", timelineView);
         _viewRegistry.RegisterDynamicView("Detections", detectionsView);
+        _viewRegistry.RegisterDynamicView("SuspiciousNow", suspiciousNowView);
         _viewRegistry.RegisterDynamicView("Process", processView);
         _viewRegistry.RegisterDynamicView("LiveStream", liveStreamView);
         _viewRegistry.RegisterDynamicView("LiveTcp", liveTcpView);
@@ -277,6 +280,7 @@ public partial class MainWindow : Window
     private AutorunView? AutorunViewControl => _viewRegistry.GetStaticView("Autorun") as AutorunView;
     private EventLogView? EventLogViewControl => _viewRegistry.GetStaticView("EventLog") as EventLogView;
     private DetectionsView? DetectionsViewControl => _viewRegistry.GetDynamicView("Detections") as DetectionsView;
+    private SuspiciousNowView? SuspiciousNowViewControl => _viewRegistry.GetDynamicView("SuspiciousNow") as SuspiciousNowView;
     private NetworkView? NetworkViewControl => _viewRegistry.GetStaticView("Network") as NetworkView;
     private LiveStreamView? LiveStreamViewControl => _viewRegistry.GetDynamicView("LiveStream") as LiveStreamView;
     private BrowsingHistoryView? BrowsingHistoryViewControl => _viewRegistry.GetStaticView("BrowsingHistory") as BrowsingHistoryView;
@@ -333,6 +337,7 @@ public partial class MainWindow : Window
 
             if (DynamicTabControl.SelectedItem == TimelineTab) TimelineViewControl?.Refresh();
             else if (DynamicTabControl.SelectedItem == DetectionsTab) DetectionsViewControl?.Refresh();
+            else if (DynamicTabControl.SelectedItem == SuspiciousNowTab) SuspiciousNowViewControl?.Refresh();
             else if (DynamicTabControl.SelectedItem == ProcessTab) ProcessViewControl?.Refresh();
             else if (DynamicTabControl.SelectedItem == LiveTcpTab) LiveTcpViewControl?.Refresh();
             else if (DynamicTabControl.SelectedItem == LiveStreamTab)

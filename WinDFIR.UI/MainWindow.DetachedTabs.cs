@@ -45,6 +45,7 @@ public partial class MainWindow
     {
         if (DynamicTabControl?.SelectedItem == TimelineTab) return "Timeline";
         if (DynamicTabControl?.SelectedItem == DetectionsTab) return "Detections";
+        if (DynamicTabControl?.SelectedItem == SuspiciousNowTab) return "SuspiciousNow";
         if (DynamicTabControl?.SelectedItem == LiveStreamTab) return "LiveStream";
         if (DynamicTabControl?.SelectedItem == ProcessTab) return "Process";
         if (DynamicTabControl?.SelectedItem == LiveTcpTab) return "LiveTcp";
@@ -57,6 +58,7 @@ public partial class MainWindow
         {
             "Timeline" => "Timeline View",
             "Detections" => "Detections",
+            "SuspiciousNow" => "Suspicious Now",
             "LiveStream" => "Live Stream",
             "Process" => "Live Process",
             "LiveTcp" => "Live TCP View",
@@ -205,6 +207,7 @@ public partial class MainWindow
         {
             "Timeline" => TimelineTab,
             "Detections" => DetectionsTab,
+            "SuspiciousNow" => SuspiciousNowTab,
             "LiveStream" => LiveStreamTab,
             "Process" => ProcessTab,
             "LiveTcp" => LiveTcpTab,

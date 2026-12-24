@@ -233,6 +233,7 @@ public partial class MainWindow
     {
         TimelineViewControl?.SetSnapshotIndex(index);
         DetectionsViewControl?.SetIndex(index);
+        SuspiciousNowViewControl?.SetIndex(index);
     }
 
     private void CloseSnapshotMenuItem_Click(object sender, RoutedEventArgs e)

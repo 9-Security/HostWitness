@@ -15,7 +15,7 @@ namespace WinDFIR.UI.ViewModels;
 public sealed class MainViewModel : INotifyPropertyChanged
 {
     /// <summary>Dynamic (analysis) tab keys in TabControl order: Timeline, Detections, LiveStream, Process, LiveTcp.</summary>
-    public static readonly IReadOnlyList<string> DynamicTabKeys = new[] { "Timeline", "Detections", "LiveStream", "Process", "LiveTcp" };
+    public static readonly IReadOnlyList<string> DynamicTabKeys = new[] { "Timeline", "Detections", "SuspiciousNow", "LiveStream", "Process", "LiveTcp" };
 
     /// <summary>Static tab keys in TabControl order: SystemInfo, StaticProcess, RecentFiles, ...</summary>
     public static readonly IReadOnlyList<string> StaticTabKeys = new[]

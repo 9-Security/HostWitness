@@ -99,6 +99,8 @@
             </TabControl.Template>
             <TabItem Header="Timeline View" Name="TimelineTab" Tag="Timeline" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
             <TabItem Header="Detections" Name="DetectionsTab" Tag="Detections" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
+            <TabItem Header="Suspicious Now" Name="SuspiciousNowTab" Tag="SuspiciousNow" ContextMenu="{StaticResource DynamicTabContextMenu}"
+                     ToolTip="Running processes ranked by why they may deserve a look (location, signature, parent, command line, connections, live cross-view). Leads, not verdicts."/>
             <TabItem Header="Live Stream" Name="LiveStreamTab" Tag="LiveStream" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
             <TabItem Header="Live Process" Name="ProcessTab" Tag="Process" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
             <TabItem Header="Live TCP View" Name="LiveTcpTab" Tag="LiveTcp" ContextMenu="{StaticResource DynamicTabContextMenu}"/>
