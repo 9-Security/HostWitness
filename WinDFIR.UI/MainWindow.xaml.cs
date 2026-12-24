@@ -105,6 +105,7 @@ public partial class MainWindow : Window
             new LiveProcessProvider(),
             new LiveServiceProvider(),
             new ProcessApiCrossCheckProvider(),
+            new LiveCrossViewProvider(),
             new NetConnectionProvider(),
             new ETWMonitorProvider(),
             new EventLogProvider(),

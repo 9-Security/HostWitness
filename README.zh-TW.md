@@ -3,16 +3,17 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6.svg)
 
-**開源的 Windows 單機即時取證與活動關聯工具。** 由 **nine-security Inc.**（作者：Shar）維護。
+**開源的 Windows 端點即時分析工具：在可疑主機上執行，看它正在執行什麼、發生過什麼、哪些活動可疑。** 由 **nine-security Inc.**（作者：Shar）維護。
 
 > 🌏 **English: [README.md](README.md)**
 
-HostWitness 在單一 Windows 主機上採集並關聯即時與離線取證證據——事件記錄、登錄檔 hive、MFT、Prefetch、Jump List、Amcache、SRUM、瀏覽器歷史、執行中程序、網路連線與各種持久化位置——彙整成一條可篩選的統一時間軸。完成的調查可匯出為可攜、帶 SHA-256 完整性雜湊的 snapshot，利於可辯護的事件回應。
+HostWitness 在被調查的 Windows 主機上執行並即時分析：執行中的程序（父程序、簽章、token、記憶體傾印）、網路連線、ETW 活動與事件記錄，以及以 raw 或 VSS 讀取的磁碟證據——登錄檔 hive、MFT、Prefetch、Jump List、Amcache、SRUM、瀏覽器歷史與各種持久化位置。全部彙整成一條可篩選的時間軸，並以 Sigma 規則和關聯 hunt 檢查。也可以載入從別台主機收集來的檔案做對照。完成的調查可匯出為可攜、帶 SHA-256 完整性雜湊的 snapshot，利於可辯護的事件回應。
 
 ## 功能摘要
 
 - **統一時間軸**：關聯即時與離線證據，支援篩選、依時間範圍匯出（CSV/JSON）、時區顯示（Local/UTC）。
 - **即時程序與 TCP 檢視**（Procmon / TCPView 風格）：豐富欄位（父程序、Owner SID、Integrity、映像雜湊、Authenticode），可**鑽取**該程序相關的檔案／登錄／網路事件。
+- **即時交叉比對**（在 `main`，尚未發布）：即時採集開始時，逐一用 PID 打開程序並和程序清單比對（隱藏程序）、檢查執行中程序的執行檔是否已從磁碟消失、比對網路連線的擁有者是否在程序清單裡。每項都要隔 2 秒看兩次都成立才回報。
 - **離線登錄檔解析**（SYSTEM / SOFTWARE / NTUSER / USRCLASS）：含 UserAssist、ShimCache/AppCompatCache、BAM/DAM 最後執行時間與持久化鍵值。hive 未正常關閉時，會在記憶體中重播交易記錄（`.LOG1`／`.LOG2`）。
 - **持久化與執行痕跡**：排程工作（磁碟上的 XML 與 TaskCache 登錄）、Startup 資料夾、PowerShell（PSReadLine）歷史、網路標記（`Zone.Identifier`），以及直接解析檔案的 **SRUM**、**BITS**（`qmgr.db`）與 **WMI** 訂閱（`OBJECTS.DATA`）。
 - **MFT**：可從即時磁區（raw volume → Backup privilege → VSS 後備）或匯出的 `$MFT` 載入；**Prefetch**（版本 10–31，含 Windows 11）；**Jump List / DestList**；**Recent LNK**；**Amcache**。
@@ -27,19 +28,19 @@ HostWitness 在單一 Windows 主機上採集並關聯即時與離線取證證�
 
 ## HostWitness 與 Evidence Workbench
 
-nine-security 維護兩個搭配使用的工具：[9SEC Evidence Workbench](https://github.com/9-Security/Evidence-Workbench) 回答**事件影響範圍有多大**，HostWitness 回答**一台 Windows 主機上發生了什麼**。
+nine-security 維護兩個搭配使用的工具：[9SEC Evidence Workbench](https://github.com/9-Security/Evidence-Workbench) 回答**事件影響範圍有多大**，HostWitness 在那台主機上執行，回答**一台 Windows 主機現在正在發生什麼、之前發生過什麼**。
 
 | | Evidence Workbench | HostWitness |
 |---|---|---|
-| 回答的問題 | 哪些主機受影響、攻擊者怎麼橫向移動、哪些證據沒收到 | 這台主機上發生了什麼、哪些活動可疑 |
+| 回答的問題 | 哪些主機受影響、攻擊者怎麼橫向移動、哪些證據沒收到 | 這台主機現在正在執行什麼、發生過什麼、哪些活動可疑 |
 | 結論 | 只陳述事實；Guided Hunt 規則是界定範圍的提示，不是判定 | 偵測命中：Sigma 規則與關聯 hunt，集中在 Detections 分頁 |
-| 收集 | 可攜的現場收集工具（單一 exe，.NET Framework 4.5，Windows 7 以上） | 即時檢視執行中的主機；遠端採集 Agent 為維護模式 |
+| 執行位置 | 在現場收集（單一可攜 exe，.NET Framework 4.5，Windows 7 以上）；分析可以在任何機器上做 | 在被調查的主機上、趁它還在執行時：即時讀取程序、網路連線、ETW 和事件記錄，磁碟上的證據以 raw 或 VSS 讀取。遠端採集 Agent 為維護模式 |
 | 範圍 | 多台主機：Windows，以及透過 UAC 收集的 Linux、macOS | 單一 Windows 10／11 主機 |
 
 - **用 Evidence Workbench**：現場收集、多台主機或 Linux／macOS、主機之間的關聯、案件交接。
-- **用 HostWitness**：在單一主機上跑 Sigma 規則和關聯 hunt、即時觀察主機、深入分析一台主機的時間軸。
+- **用 HostWitness**：趁可疑主機還在執行時使用，查看它的程序（簽章、token、記憶體傾印）、網路連線和 ETW 活動，找出執行中的系統和磁碟記錄不一致的地方，跑 Sigma 規則和關聯 hunt，深入分析它的時間軸。
 
-常見流程：先用 Evidence Workbench 收集並界定範圍，再用 HostWitness 打開重點主機。HostWitness 可以從 File 選單讀任何收集包裡的檔案：事件記錄（`EventLogs\*.evtx`）、登錄檔 hive（SYSTEM、SOFTWARE 和使用者 hive，`NTUSER_<SID>.dat` 這類名稱也可以）、Prefetch 資料夾、`MFT_Dump.bin`、`Amcache.hve` 和 `SRUDB.dat`。檔案由你挑選；HostWitness 不辨識收集包的目錄結構，那是 Evidence Workbench 的工作。
+常見流程：先用 Evidence Workbench 收集並界定範圍，再趁重點主機還在執行時，在上面執行 HostWitness。主機已經關機或碰不到時，HostWitness 仍可從 File 選單讀它的收集檔案，用來對照或替代：事件記錄（`EventLogs\*.evtx`）、登錄檔 hive（SYSTEM、SOFTWARE 和使用者 hive，`NTUSER_<SID>.dat` 這類名稱也可以）、Prefetch 資料夾、`MFT_Dump.bin`、`Amcache.hve` 和 `SRUDB.dat`。檔案由你挑選；HostWitness 不辨識收集包的目錄結構，那是 Evidence Workbench 的工作。
 
 ## 下載與驗證（SmartScreen 警告處理）
 

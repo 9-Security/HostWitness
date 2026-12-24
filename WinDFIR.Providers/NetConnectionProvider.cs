@@ -266,12 +266,21 @@ public class NetConnectionProvider : IProvider
     private static Dictionary<string, uint> GetTcpPidMap()
     {
         var map = new Dictionary<string, uint>();
-        AddTcpRows(map, AF_INET);
-        AddTcpRows(map, AF_INET6);
+        AddTcpRows((key, pid, _) => map[key] = pid, AF_INET);
+        AddTcpRows((key, pid, _) => map[key] = pid, AF_INET6);
         return map;
     }
 
-    private static void AddTcpRows(Dictionary<string, uint> map, int family)
+    /// <summary>Every TCP row: endpoints (<c>local-remote</c>), owner PID and MIB_TCP_STATE.</summary>
+    internal static List<(string Endpoints, uint Pid, uint State)> GetTcpOwnerRows()
+    {
+        var rows = new List<(string, uint, uint)>();
+        AddTcpRows((key, pid, state) => rows.Add((key, pid, state)), AF_INET);
+        AddTcpRows((key, pid, state) => rows.Add((key, pid, state)), AF_INET6);
+        return rows;
+    }
+
+    private static void AddTcpRows(Action<string, uint, uint> add, int family)
     {
         try
         {
@@ -292,7 +301,7 @@ public class NetConnectionProvider : IProvider
                     {
                         var row = Marshal.PtrToStructure<MIB_TCPROW_OWNER_PID>(rowPtr);
                         var key = $"{FormatEndpoint(new IPAddress(row.localAddr), ConvertPort(row.localPort))}-{FormatEndpoint(new IPAddress(row.remoteAddr), ConvertPort(row.remotePort))}";
-                        map[key] = row.owningPid;
+                        add(key, row.owningPid, row.state);
                         rowPtr = IntPtr.Add(rowPtr, rowSize);
                     }
                 }
@@ -303,7 +312,7 @@ public class NetConnectionProvider : IProvider
                     {
                         var row = Marshal.PtrToStructure<MIB_TCP6ROW_OWNER_PID>(rowPtr);
                         var key = $"{FormatEndpoint(new IPAddress(row.localAddr, row.localScopeId), ConvertPort(row.localPort))}-{FormatEndpoint(new IPAddress(row.remoteAddr, row.remoteScopeId), ConvertPort(row.remotePort))}";
-                        map[key] = row.owningPid;
+                        add(key, row.owningPid, row.state);
                         rowPtr = IntPtr.Add(rowPtr, rowSize);
                     }
                 }
@@ -319,7 +328,7 @@ public class NetConnectionProvider : IProvider
         }
     }
 
-    private static Dictionary<string, uint> GetUdpPidMap()
+    internal static Dictionary<string, uint> GetUdpPidMap()
     {
         var map = new Dictionary<string, uint>();
         AddUdpRows(map, AF_INET);

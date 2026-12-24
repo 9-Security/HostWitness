@@ -4,16 +4,17 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6.svg)
 ![.NET](https://img.shields.io/badge/.NET-8.0-512BD4.svg)
 
-**Open-source Windows live-forensics and activity-correlation tool for single-host triage.** Maintained by **nine-security Inc.** (author: Shar).
+**Open-source live endpoint analysis tool for Windows: run it on the suspect host to see what is running, what happened and what looks suspicious.** Maintained by **nine-security Inc.** (author: Shar).
 
 > 🌏 **中文說明：[README.zh-TW.md](README.zh-TW.md)**
 
-HostWitness collects and correlates live and offline forensic artifacts on a single Windows host — event logs, registry hives, MFT, Prefetch, Jump Lists, Amcache, SRUM, browser history, running processes, network connections, and persistence locations — into one unified, filterable timeline. Finished investigations export as a portable, SHA-256 integrity-hashed snapshot for defensible incident response.
+HostWitness runs on the Windows host under investigation and analyses it live: running processes (parent, signature, token, memory dump), network connections, ETW activity and event logs, plus the host's on-disk artifacts read raw or through VSS — registry hives, MFT, Prefetch, Jump Lists, Amcache, SRUM, browser history and persistence locations. Everything goes into one filterable timeline, checked with Sigma rules and correlation hunts. Files collected from another host can be loaded too, for comparison. Finished investigations export as a portable, SHA-256 integrity-hashed snapshot for defensible incident response.
 
 ## Features
 
 - **Unified timeline** correlating live and offline artifacts, with filtering, time-range export (CSV/JSON), and time-zone display (Local/UTC).
 - **Live process & TCP views** (Procmon / TCPView style) with rich columns (parent, owner SID, integrity, image hash, Authenticode) and **drill-down** to a process's related file/registry/network events.
+- **Live cross-view tripwires** (on `main`, not yet in a release): at the start of a live session, processes are opened PID by PID and compared with the process list (hidden processes), running images are checked on disk (deleted after start), and connection owners are compared with the process list. Each finding must show in two looks 2 seconds apart.
 - **Offline registry hive parsing** (SYSTEM / SOFTWARE / NTUSER / USRCLASS) including UserAssist, ShimCache/AppCompatCache, BAM/DAM last execution, and persistence keys. A hive that was not closed cleanly has its transaction logs (`.LOG1`/`.LOG2`) replayed in memory.
 - **Persistence and execution artifacts**: scheduled tasks (on-disk XML and the TaskCache registry), Startup folders, PowerShell (PSReadLine) history, Mark of the Web (`Zone.Identifier`), and file-based **SRUM**, **BITS** (`qmgr.db`) and **WMI** subscription (`OBJECTS.DATA`) parsers.
 - **MFT** from live volumes (raw volume → backup privilege → VSS fallback) or an exported `$MFT`; **Prefetch** (versions 10–31, incl. Windows 11); **Jump List / DestList**; **Recent LNK**; **Amcache**.
@@ -28,19 +29,19 @@ HostWitness collects and correlates live and offline forensic artifacts on a sin
 
 ## HostWitness and Evidence Workbench
 
-nine-security maintains two tools meant to be used together. [9SEC Evidence Workbench](https://github.com/9-Security/Evidence-Workbench) answers **how far an incident reaches**; HostWitness answers **what happened on one Windows host**.
+nine-security maintains two tools meant to be used together. [9SEC Evidence Workbench](https://github.com/9-Security/Evidence-Workbench) answers **how far an incident reaches**; HostWitness answers **what is happening on one Windows host, and what happened there**, by running on that host.
 
 | | Evidence Workbench | HostWitness |
 |---|---|---|
-| Question it answers | Which hosts are in scope, how the attacker moved, what was not collected | What happened on this host, and which activity looks suspicious |
+| Question it answers | Which hosts are in scope, how the attacker moved, what was not collected | What is running on this host right now, what happened on it, and which activity looks suspicious |
 | Conclusions | Facts only; its Guided Hunt rules are hints for scoping, not verdicts | Detections: Sigma rules and correlation hunts, gathered in the Detections tab |
-| Collection | Portable on-scene collector (one EXE, .NET Framework 4.5, Windows 7 and later) | Live view of the host it runs on; its remote collection agent is in maintenance mode |
+| Where it runs | Collects on scene (one portable EXE, .NET Framework 4.5, Windows 7 and later); the analysis runs on any machine | On the host under investigation, while it runs: processes, network connections, ETW and event logs live, on-disk artifacts read raw or through VSS. Its remote collection agent is in maintenance mode |
 | Scope | Many hosts: Windows, plus Linux and macOS through UAC | One Windows 10/11 host |
 
 - **Use Evidence Workbench** to collect on scene, to work across many hosts or with Linux and macOS, to correlate hosts with each other, and to hand a case over.
-- **Use HostWitness** to run Sigma rules and correlation hunts on a host, to watch a live host, and to go through one host's timeline in depth.
+- **Use HostWitness** on a suspect host while it is still running: to see its processes (signature, token, memory dump), connections and ETW activity, to spot where the running system and its disk disagree, to run Sigma rules and correlation hunts, and to go through its timeline in depth.
 
-A typical case: collect with Evidence Workbench and scope the incident there, then open the hosts that matter in HostWitness. HostWitness reads the files of any collection from its File menu: the event logs (`EventLogs\*.evtx`), the registry hives (SYSTEM, SOFTWARE and the user hives, also under names like `NTUSER_<SID>.dat`), the Prefetch folder, `MFT_Dump.bin`, `Amcache.hve` and `SRUDB.dat`. You choose the files; HostWitness does not recognise collection layouts, which is Evidence Workbench's job.
+A typical case: collect with Evidence Workbench and scope the incident there, then run HostWitness on the hosts that matter while they are still running. When a host is already shut down or out of reach, HostWitness can still read its collected files from the File menu, for comparison or instead: the event logs (`EventLogs\*.evtx`), the registry hives (SYSTEM, SOFTWARE and the user hives, also under names like `NTUSER_<SID>.dat`), the Prefetch folder, `MFT_Dump.bin`, `Amcache.hve` and `SRUDB.dat`. You choose the files; HostWitness does not recognise collection layouts, which is Evidence Workbench's job.
 
 ## Download & verify
 
