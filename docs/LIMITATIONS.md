@@ -90,6 +90,8 @@ Snapshot export and session save load events with an upper bound (500,000 events
 
 ETW drop counts are reported in the status bar and via system events; high-frequency events can still be lost when throttled. Ingest-queue saturation (**BurstQueue**) uses the same class of visibility (totals, last-reported drops, and system events) as throttle-path drops.
 
+**The ETW provider is not a kernel trace session.** `ETWMonitorProvider` subscribes to the `Microsoft-Windows-Kernel-Process`, `-Kernel-File`, `-Kernel-Network` and `-Kernel-Registry` `/Operational` event log channels. On Windows 11 (build 26300, checked 2026-12-24) none of these channels exists, so the provider produces no events and the status bar shows `ETWMonitorProvider: 0`; it records them in a timeline System event, "ETW channels unavailable: ...". Process starts come from the live process provider instead (polled every 5 seconds, §27c); file, registry and network activity from it is not available on such hosts.
+
 10a. UI Queue Backpressure
 
 When event producer throughput exceeds UI render throughput, the UI queue uses backpressure and may drop excess queued render events to keep the interface responsive. This does not remove events already persisted in the activity index, but it can reduce live visual completeness during bursts.
