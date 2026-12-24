@@ -108,7 +108,7 @@ public partial class MainWindow : Window
             new LiveCrossViewProvider(),
             new NetConnectionProvider(),
             new ETWMonitorProvider(),
-            new EventLogProvider(),
+            new EventLogProvider { SubscribeToNewRecords = true },
             new RecentLnkProvider(),
             new JumpListProvider(),
             new BrowserHistoryProvider(),
@@ -144,6 +144,7 @@ public partial class MainWindow : Window
         _providers.Add(amcacheProvider);
 
         _providerSession = new ProviderSession(_providers, AcceptEvent);
+        StartLiveSigma();
         
         // Initialize views
         var timelineView = new TimelineView(_index);

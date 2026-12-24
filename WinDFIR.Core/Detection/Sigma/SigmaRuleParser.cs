@@ -58,6 +58,8 @@ internal static class SigmaRuleParser
             throw new SigmaRuleException("Rule has no detection section.");
 
         var id = Scalar(root, "id");
+        var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var condition = CompileDetection(detection, fields);
         return new SigmaRule
         {
             Id = string.IsNullOrWhiteSpace(id) ? sourcePath : id.Trim(),
@@ -72,7 +74,9 @@ internal static class SigmaRuleParser
             SourcePath = sourcePath,
             Origin = origin,
             Target = target,
-            Condition = CompileDetection(detection)
+            Condition = condition,
+            Category = Scalar(logsource, "category")?.Trim().ToLowerInvariant(),
+            Fields = fields
         };
     }
 
@@ -111,7 +115,7 @@ internal static class SigmaRuleParser
         }
     }
 
-    private static SigmaConditionNode CompileDetection(YamlMappingNode detection)
+    private static SigmaConditionNode CompileDetection(YamlMappingNode detection, HashSet<string> fields)
     {
         var selections = new Dictionary<string, SigmaSelection>(StringComparer.Ordinal);
         YamlNode? conditionNode = null;
@@ -131,7 +135,7 @@ internal static class SigmaRuleParser
             if (key.Length > MaxIdentifierLength)
                 throw new SigmaRuleException($"Search identifier name is longer than {MaxIdentifierLength} characters.");
 
-            selections[key] = new SigmaSelection(key, CompileSelection(key, valueNode));
+            selections[key] = new SigmaSelection(key, CompileSelection(key, valueNode, fields));
         }
 
         if (selections.Count == 0)
@@ -151,16 +155,16 @@ internal static class SigmaRuleParser
         };
     }
 
-    private static Func<SigmaEventView, bool> CompileSelection(string name, YamlNode node)
+    private static Func<SigmaEventView, bool> CompileSelection(string name, YamlNode node, HashSet<string> fields)
     {
         switch (node)
         {
             case YamlMappingNode map:
-                return CompileFieldMap(name, map);
+                return CompileFieldMap(name, map, fields);
 
             case YamlSequenceNode list when list.Children.Count > 0 && list.Children.All(c => c is YamlMappingNode):
             {
-                var alternatives = list.Children.Select(c => CompileFieldMap(name, (YamlMappingNode)c)).ToArray();
+                var alternatives = list.Children.Select(c => CompileFieldMap(name, (YamlMappingNode)c, fields)).ToArray();
                 return ev => alternatives.Any(a => a(ev));
             }
 
@@ -181,7 +185,7 @@ internal static class SigmaRuleParser
         }
     }
 
-    private static Func<SigmaEventView, bool> CompileFieldMap(string name, YamlMappingNode map)
+    private static Func<SigmaEventView, bool> CompileFieldMap(string name, YamlMappingNode map, HashSet<string> fields)
     {
         if (map.Children.Count == 0)
             throw new SigmaRuleException($"Search identifier '{name}' is empty.");
@@ -200,6 +204,8 @@ internal static class SigmaRuleParser
             }
 
             var matcher = SigmaFieldMatcher.Compile(fieldSpec, ScalarValues(name, fieldSpec, valueNode));
+            fields.Add(matcher.FieldName);
+            fields.UnionWith(matcher.ReferencedFields);
             matchers.Add(matcher.Matches);
         }
 

@@ -29,6 +29,9 @@ public sealed record CollectionManifestInputs
     /// <summary>Correlation hunt summary for the manifest, if the hunts ran.</summary>
     public object? HuntManifest { get; init; }
 
+    /// <summary>Live Sigma monitor counters, if the host ran one.</summary>
+    public object? LiveSigmaManifest { get; init; }
+
     public IReadOnlyList<OfflineSourceStatus> OfflineSources { get; init; } = Array.Empty<OfflineSourceStatus>();
 
     /// <summary>Events the full index evicted; null when the index does not track it.</summary>
@@ -54,6 +57,9 @@ public static class CollectionManifestBuilder
     public const string KnownLimitationsKey = "knownLimitations";
     /// <summary>One entry per registry hive opened: whether it was dirty and its transaction logs were replayed.</summary>
     public const string HiveTransactionLogsKey = "hiveTransactionLogs";
+
+    /// <summary>Live event-log subscriptions (records received after the initial read), when the host subscribed.</summary>
+    public const string EventLogSubscriptionsKey = "eventLogSubscriptions";
 
     private static readonly string[] BaseKnownLimitations =
     {
@@ -98,6 +104,8 @@ public static class CollectionManifestBuilder
             extras[Core.Detection.Sigma.SigmaDetectionService.ManifestKey] = inputs.SigmaManifest;
         if (inputs.HuntManifest is not null)
             extras[Core.Detection.Hunts.HuntRunner.ManifestKey] = inputs.HuntManifest;
+        if (inputs.LiveSigmaManifest is not null)
+            extras[Core.Detection.Sigma.LiveSigmaMonitor.ManifestKey] = inputs.LiveSigmaManifest;
         if (inputs.OfflineSources.Count > 0)
             extras[CollectionTrustAssessor.OfflineSourcesKey] = OfflineSourceManifest.Build(inputs.OfflineSources);
         if (inputs.IndexEvictedEvents is { } evicted)
@@ -118,6 +126,14 @@ public static class CollectionManifestBuilder
         {
             extras[CollectionTrustAssessor.EventLogChannelsKey] = EventLogProvider.BuildChannelManifest(liveEventLog.LiveChannelReads);
             extras[CollectionTrustAssessor.EventLogReadCompleteKey] = liveEventLog.LiveReadFinished;
+            if (liveEventLog.LiveSubscriptions is { Count: > 0 } subscriptions)
+                extras[EventLogSubscriptionsKey] = subscriptions.Select(s => new Dictionary<string, object?>
+                {
+                    ["channel"] = s.Channel,
+                    ["recordsReceived"] = s.RecordsReceived,
+                    ["recordsFailed"] = s.RecordsFailed,
+                    ["error"] = s.Error
+                }).ToList();
         }
 
         var etwDrops = etw?.TotalDrops;

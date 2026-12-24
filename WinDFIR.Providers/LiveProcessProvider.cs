@@ -23,7 +23,10 @@ public class LiveProcessProvider : IProvider
     private readonly object _cacheLock = new();
     private readonly ulong _bootId = BootIdProvider.GetBootId();
     private static readonly ConcurrentDictionary<string, string> HashCache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, string> CompanyCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, ImageVersionInfo> VersionCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Version resource strings of an image; Sigma process-creation rules match on the last three.</summary>
+    private sealed record ImageVersionInfo(string Company, string OriginalFileName, string Description, string Product);
 
     public event EventHandler<ActivityEvent>? EventProduced;
 
@@ -177,15 +180,15 @@ public class LiveProcessProvider : IProvider
 
             var commandLine = details?.CommandLine ?? GetCommandLine(process.Id);
             var imagePath = details?.ExecutablePath ?? GetExecutablePath(process.Id);
-            var company = GetCompanyName(imagePath);
+            var version = GetVersionInfo(imagePath);
             var hash = ComputeFileHash(imagePath);
             var parentPid = details?.ParentProcessId ?? GetParentProcessId(process.Id) ?? 0;
             var parentImagePath = string.Empty;
-            if (parentPid > 0 && detailsMap != null &&
-                detailsMap.TryGetValue((uint)parentPid, out var parentRow) &&
-                !string.IsNullOrWhiteSpace(parentRow.ExecutablePath))
+            var parentCommandLine = string.Empty;
+            if (parentPid > 0 && detailsMap != null && detailsMap.TryGetValue((uint)parentPid, out var parentRow))
             {
-                parentImagePath = parentRow.ExecutablePath!;
+                parentImagePath = parentRow.ExecutablePath ?? string.Empty;
+                parentCommandLine = parentRow.CommandLine ?? string.Empty;
             }
 
             var evidence = new List<EvidenceRef>
@@ -193,20 +196,8 @@ public class LiveProcessProvider : IProvider
                 new EvidenceRef("LiveProcessProvider", $"PID:{process.Id}", null, DateTime.UtcNow)
             };
 
-            var fields = new Dictionary<string, object>
-            {
-                ["ProcessName"] = process.ProcessName,
-                ["ProcessId"] = process.Id,
-                ["CommandLine"] = commandLine ?? string.Empty,
-                ["UserName"] = "Unknown",
-                ["Integrity"] = "Unknown",
-                ["ImagePath"] = imagePath ?? string.Empty,
-                ["Company"] = company ?? string.Empty,
-                ["Hash"] = hash ?? string.Empty,
-                ["WorkingSet"] = process.WorkingSet64,
-                ["ParentProcessId"] = parentPid,
-                ["ParentImagePath"] = parentImagePath
-            };
+            var fields = BuildStartFields(process.Id, process.ProcessName, commandLine, imagePath, parentPid, parentImagePath,
+                parentCommandLine, process.WorkingSet64, version, hash);
 
             LiveProcessTokenHelper.TryAddTokenFields(process.Id, fields);
             LiveProcessAuthenticodeHelper.TryAddAuthenticodeFields(imagePath, fields);
@@ -435,12 +426,12 @@ public class LiveProcessProvider : IProvider
         return null;
     }
 
-    private static string? GetCompanyName(string? imagePath)
+    private static ImageVersionInfo? GetVersionInfo(string? imagePath)
     {
         if (string.IsNullOrWhiteSpace(imagePath))
             return null;
 
-        if (CompanyCache.TryGetValue(imagePath, out var cached))
+        if (VersionCache.TryGetValue(imagePath, out var cached))
             return cached;
 
         try
@@ -449,13 +440,14 @@ public class LiveProcessProvider : IProvider
                 return null;
 
             var info = FileVersionInfo.GetVersionInfo(imagePath);
-            var company = info.CompanyName ?? string.Empty;
-            CompanyCache[imagePath] = company;
-            return company;
+            var version = new ImageVersionInfo(info.CompanyName ?? string.Empty, info.OriginalFilename ?? string.Empty,
+                info.FileDescription ?? string.Empty, info.ProductName ?? string.Empty);
+            VersionCache[imagePath] = version;
+            return version;
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException)
         {
-            return null;
+            return null; // unreadable image: the start event is still produced without version fields
         }
     }
 
@@ -495,6 +487,28 @@ public class LiveProcessProvider : IProvider
         }
     }
 
+    /// <summary>Start event fields before token and signature enrichment (shared by the provider and its test seam).</summary>
+    private static Dictionary<string, object> BuildStartFields(int processId, string processName, string? commandLine,
+        string? imagePath, int parentPid, string? parentImagePath, string? parentCommandLine, long workingSet,
+        ImageVersionInfo? version, string? hash) => new()
+    {
+        ["ProcessName"] = processName,
+        ["ProcessId"] = processId,
+        ["CommandLine"] = commandLine ?? string.Empty,
+        ["UserName"] = "Unknown",
+        ["Integrity"] = "Unknown",
+        ["ImagePath"] = imagePath ?? string.Empty,
+        ["Company"] = version?.Company ?? string.Empty,
+        ["Hash"] = hash ?? string.Empty,
+        ["WorkingSet"] = workingSet,
+        ["ParentProcessId"] = parentPid,
+        ["ParentImagePath"] = parentImagePath ?? string.Empty,
+        ["ParentCommandLine"] = parentCommandLine ?? string.Empty,
+        ["OriginalFileName"] = version?.OriginalFileName ?? string.Empty,
+        ["FileDescription"] = version?.Description ?? string.Empty,
+        ["Product"] = version?.Product ?? string.Empty
+    };
+
     /// <summary>Test seam: same <see cref="ActivityEvent.Fields"/> construction as <see cref="ProduceProcessStartEvent"/>.</summary>
     internal static Dictionary<string, object> BuildLiveProcessStartFieldsForTest(
         int processId,
@@ -509,20 +523,9 @@ public class LiveProcessProvider : IProvider
         Action<int, IDictionary<string, object>>? tokenEnrich = null,
         Action<string?, IDictionary<string, object>>? authenticodeEnrich = null)
     {
-        var fields = new Dictionary<string, object>
-        {
-            ["ProcessName"] = processName,
-            ["ProcessId"] = processId,
-            ["CommandLine"] = commandLine ?? string.Empty,
-            ["UserName"] = "Unknown",
-            ["Integrity"] = "Unknown",
-            ["ImagePath"] = imagePath ?? string.Empty,
-            ["Company"] = company ?? string.Empty,
-            ["Hash"] = hash ?? string.Empty,
-            ["WorkingSet"] = workingSet,
-            ["ParentProcessId"] = parentPid,
-            ["ParentImagePath"] = parentImagePath ?? string.Empty
-        };
+        var version = company is null ? null : new ImageVersionInfo(company, string.Empty, string.Empty, string.Empty);
+        var fields = BuildStartFields(processId, processName, commandLine, imagePath, parentPid, parentImagePath, null, workingSet,
+            version, hash);
 
         (tokenEnrich ?? LiveProcessTokenHelper.TryAddTokenFields)(processId, fields);
         (authenticodeEnrich ?? LiveProcessAuthenticodeHelper.TryAddAuthenticodeFields)(imagePath, fields);

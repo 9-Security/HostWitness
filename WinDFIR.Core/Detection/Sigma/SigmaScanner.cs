@@ -80,27 +80,30 @@ public sealed class SigmaScanner
     private readonly List<(SigmaRule Rule, SigmaLogSourceAlternative Alt)> _anyChannel = new();
 
     public SigmaScanner(SigmaRuleSet ruleSet)
+        : this(ruleSet, ruleSet.Rules.SelectMany(rule => rule.Target.Alternatives.Select(alt => (rule, alt))))
+    {
+    }
+
+    /// <summary>A scanner over explicit (rule, log source) pairs, e.g. rules re-targeted at a non event-log source.</summary>
+    internal SigmaScanner(SigmaRuleSet ruleSet, IEnumerable<(SigmaRule Rule, SigmaLogSourceAlternative Alt)> targets)
     {
         RuleSet = ruleSet;
-        foreach (var rule in ruleSet.Rules)
+        foreach (var (rule, alternative) in targets)
         {
-            foreach (var alternative in rule.Target.Alternatives)
+            if (alternative.Channels is null)
             {
-                if (alternative.Channels is null)
+                _anyChannel.Add((rule, alternative));
+                continue;
+            }
+            foreach (var channel in alternative.Channels)
+            {
+                if (alternative.EventIds is null)
                 {
-                    _anyChannel.Add((rule, alternative));
+                    Bucket(_byChannel, channel).Add((rule, alternative));
                     continue;
                 }
-                foreach (var channel in alternative.Channels)
-                {
-                    if (alternative.EventIds is null)
-                    {
-                        Bucket(_byChannel, channel).Add((rule, alternative));
-                        continue;
-                    }
-                    foreach (var eventId in alternative.EventIds)
-                        Bucket(_byChannelEvent, (channel, eventId)).Add((rule, alternative));
-                }
+                foreach (var eventId in alternative.EventIds)
+                    Bucket(_byChannelEvent, (channel, eventId)).Add((rule, alternative));
             }
         }
     }
@@ -153,7 +156,7 @@ public sealed class SigmaScanner
             foreach (var existing in existingDetections)
             {
                 if (IsDetection(existing))
-                    seen.Add(DedupKey(existing));
+                    seen.Add(DetectionKey(existing));
             }
         }
 
@@ -182,7 +185,7 @@ public sealed class SigmaScanner
 
                 (matchedRules ??= new HashSet<SigmaRule>(ReferenceEqualityComparer.Instance)).Add(rule);
                 var detection = CreateDetection(rule, activityEvent);
-                if (!seen.Add(DedupKey(detection)))
+                if (!seen.Add(DetectionKey(detection)))
                 {
                     duplicates++;
                     continue;
@@ -254,7 +257,7 @@ public sealed class SigmaScanner
     }
 
     /// <summary>Rule + channel + record identifies a match; timestamp is the fallback when RecordId is missing.</summary>
-    private static string DedupKey(ActivityEvent detection)
+    public static string DetectionKey(ActivityEvent detection)
     {
         string Text(string key) => SigmaEventView.ToText(detection.Fields.GetValueOrDefault(key)) ?? "";
         var record = Text("RecordId");

@@ -63,6 +63,8 @@ public partial class MainWindow
             });
 
             var found = result.Detections.Concat(hunts.Detections).ToList();
+            if (_snapshotIndex is null)
+                _liveSigma?.MarkReported(result.Detections); // the live monitor must not raise these again
             AddSigmaDetections(found);
             if (_snapshotIndex is null)
             {

@@ -49,6 +49,12 @@ public sealed class SigmaRule
 
     /// <summary>The compiled detection: true when an event matches.</summary>
     internal SigmaConditionNode Condition { get; init; } = null!;
+
+    /// <summary>The rule's <c>logsource</c> category in lower case (process_creation, ...), or null for service rules.</summary>
+    internal string? Category { get; init; }
+
+    /// <summary>Every event field the detection reads; keyword searches read all fields and are not listed.</summary>
+    internal IReadOnlySet<string> Fields { get; init; } = new HashSet<string>();
 }
 
 /// <summary>A rule file that could not be loaded, with the reason.</summary>

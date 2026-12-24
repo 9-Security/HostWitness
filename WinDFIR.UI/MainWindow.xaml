@@ -373,6 +373,7 @@
                     <TextBlock Name="CacheStatusTextBlock" FontSize="12" Foreground="#334155" Text="PID Cache: -" />
                     <TextBlock Name="EtwThrottleTextBlock" FontSize="12" Foreground="#334155" Text="ETW Throttle: -" />
                     <TextBlock Name="UiBackpressureTextBlock" FontSize="12" Foreground="#334155" Text="UI Queue: -" />
+                    <TextBlock Name="LiveSigmaTextBlock" FontSize="12" Foreground="#334155" Text="Live Sigma: -" />
                     <TextBlock Name="IndexStatusTextBlock" FontSize="12" Foreground="#334155" Text="" Visibility="Collapsed"/>
                     <TextBlock Name="CollectionWarningsTextBlock" FontSize="12" Foreground="#b45309" Text="" Visibility="Collapsed"/>
                 </StackPanel>

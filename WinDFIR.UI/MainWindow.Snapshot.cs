@@ -298,6 +298,7 @@ public partial class MainWindow
                 Preflight = preflightReport,
                 SigmaManifest = _lastSigmaManifest,
                 HuntManifest = _lastHuntManifest,
+                LiveSigmaManifest = _liveSigma is { } liveSigma ? WinDFIR.Core.Detection.Sigma.LiveSigmaMonitor.BuildManifestEntry(liveSigma.Stats) : null,
                 OfflineSources = _offlineLoads,
                 IndexEvictedEvents = _index is InMemoryActivityIndex liveIndex ? liveIndex.EvictedEvents : null,
                 CollectionWarnings = _sessionWarnings.Snapshot(),

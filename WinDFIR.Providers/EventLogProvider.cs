@@ -15,7 +15,7 @@ namespace WinDFIR.Providers;
 /// operational channels when present (PowerShell, WMI-Activity, Task Scheduler, Defender, Sysmon).
 /// Missing, disabled, or inaccessible channels are skipped without failing the provider.
 /// </summary>
-public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStatsProvider
+public partial class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStatsProvider
 {
     public string Name => "EventLogProvider";
 
@@ -96,6 +96,7 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
     {
         public long Processed;
         public long Skipped;
+        public long? LastRecordId;
     }
 
     /// <summary>True when at least one offline <c>.evtx</c> file has been registered.</summary>
@@ -127,6 +128,8 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
         if (_processingTask != null && !_processingTask.IsCompleted)
             return Task.CompletedTask;
 
+        StopSubscriptions();
+        _subscriptionStates.Clear();
         _offlineResults.Clear();
         _liveChannelReads.Clear();
         LiveReadFinished = false;
@@ -151,6 +154,7 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         _cancellationTokenSource?.Cancel();
+        StopSubscriptions();
 
         if (_processingTask != null)
         {
@@ -308,6 +312,8 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
         var truncated = stopped || error is not null || (inLog.HasValue ? inLog.Value > seen : window is not null);
         _liveChannelReads.Enqueue(new LiveChannelRead(logName, stats.Processed, inLog, truncated,
             Completed: !stopped, Error: error, RecordsSkipped: stats.Skipped, Core: IsCoreChannel(logName)));
+        if (error is null && !stopped)
+            Subscribe(logName, stats.LastRecordId, cancellationToken);
         return error is null;
     }
 
@@ -437,10 +443,14 @@ public class EventLogProvider : IOfflineSourceProvider, IProcessCreateCacheStats
                 try
                 {
                     var logName = fixedLogName ?? ResolveOfflineLogName(record, offlineSource);
-                    ProcessEventRecord(record, logName, offlineSource);
+                    lock (_recordLock)
+                        ProcessEventRecord(record, logName, offlineSource);
                     processed++;
                     if (stats != null)
+                    {
                         stats.Processed++;
+                        stats.LastRecordId = record.RecordId;
+                    }
                     if (processed >= cap)
                         break;
                 }

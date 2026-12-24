@@ -40,6 +40,9 @@ internal sealed class SigmaFieldMatcher
 
     public string FieldName { get; }
 
+    /// <summary>Other fields the values name (the <c>fieldref</c> modifier compares against another field).</summary>
+    public IReadOnlyList<string> ReferencedFields { get; private init; } = Array.Empty<string>();
+
     /// <summary>Set for the <c>exists</c> modifier: the field must (true) or must not (false) be present.</summary>
     public bool? Exists { get; }
 
@@ -147,7 +150,12 @@ internal sealed class SigmaFieldMatcher
                 matchers.Add(CompileComparison(fieldName, expanded, compare, cased, regexOptions, transforms.Count > 0));
         }
 
-        return new SigmaFieldMatcher(fieldName, matchers.ToArray(), all, exists: null);
+        return new SigmaFieldMatcher(fieldName, matchers.ToArray(), all, exists: null)
+        {
+            ReferencedFields = compare?.StartsWith("fieldref", StringComparison.Ordinal) == true
+                ? values.Where(v => v is not null).Select(v => v!.Trim()).ToArray()
+                : Array.Empty<string>()
+        };
     }
 
     /// <summary>Compiles a keyword (field-less) value: matches when any field value contains it.</summary>

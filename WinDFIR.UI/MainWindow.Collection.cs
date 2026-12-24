@@ -41,6 +41,7 @@ public partial class MainWindow
     {
         // Add to index
         _index.AddEvent(normalizedEvent);
+        _liveSigma?.Post(normalizedEvent);
 
         var newCount = Interlocked.Increment(ref _uiEventCount);
         if (newCount > MaxUiEvents)
@@ -101,6 +102,7 @@ public partial class MainWindow
                     UpdateUiBackpressureStatus(nowUtc);
                 }
                 UpdateCollectionWarnings();
+                UpdateLiveSigmaStatus();
                 if (!_isDynamicPaused && DynamicTabControl?.SelectedItem == TimelineTab && TimelineViewControl != null)
                     TimelineViewControl.Refresh();
                 if (!_isDynamicPaused && DynamicTabControl?.SelectedItem == ProcessTab && ProcessViewControl != null)

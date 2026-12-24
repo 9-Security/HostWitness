@@ -184,6 +184,7 @@ public partial class MainWindow
             // Abandoned providers are not disposed, and disposal of the rest is bounded too (off the UI thread).
             var stopResult = await _providerSession.StopAsync(
                 TimeSpan.FromSeconds(ExitStopTimeoutSeconds), TimeSpan.FromSeconds(ExitStopTotalTimeoutSeconds));
+            StopLiveSigma();
             LogProviderLifecycleExceptions("Provider stop on exit failed", stopResult.Failures);
             foreach (var provider in stopResult.TimedOut)
                 LogToAppLog("Provider stop on exit", new TimeoutException(
@@ -343,6 +344,8 @@ public partial class MainWindow
             var events = loadResult.Events;
             foreach (var evt in events)
                 _index.AddEvent(evt);
+            // The live read re-reads the same records; live Sigma must not raise the restored detections again.
+            _liveSigma?.MarkReported(events);
 
             TimelineViewControl?.Refresh();
 
