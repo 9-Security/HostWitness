@@ -506,9 +506,14 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
         {
             try
             {
-                var parse = shimParserOverride ?? (b => AppCompatCacheParser.Parse(b));
+                var stoppedEarly = false;
+                var rows = shimParserOverride is not null
+                    ? shimParserOverride(shimBytes)
+                    : AppCompatCacheParser.Parse(shimBytes, out stoppedEarly);
+                if (stoppedEarly)
+                    fields["ShimCache_Truncated"] = "Decoding stopped before the end of the value (an entry that does not fit, or more entries than a real cache holds); the rows before that point are kept.";
                 var controlSet = ExtractControlSetFromKeyPath(keyPathRelative);
-                foreach (var row in parse(shimBytes))
+                foreach (var row in rows)
                 {
                     var rowTime = row.LastModifiedUtc ?? row.LastUpdateUtc ?? keyLastWriteUtc;
                     var rowFields = new Dictionary<string, object>(baseFields)
@@ -531,7 +536,9 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
                         Category = "Registry",
                         Action = "Query",
                         Timestamp = rowTime,
-                        Summary = $"ShimCache ({row.ParseFormat}): {row.FilePath}",
+                        // The path comes from the evidence: shown without control or bidi characters (packaged-app
+                        // entries are tab-separated); ShimCache_FilePath keeps it as stored.
+                        Summary = TextSanitizer.ForDisplay($"ShimCache ({row.ParseFormat}): {row.FilePath}", 2048),
                         ObjectRegistry = new WinDFIR.Core.Entities.RegistryKey(registryObjectKeyPathFull),
                         Evidence = new List<EvidenceRef>
                         {
@@ -542,9 +549,10 @@ public class OfflineHiveRegistryProvider : IProvider, IHiveReplayReporter
                     });
                 }
             }
-            catch
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Raw event already emitted; decoding is best-effort only.
+                // The raw event is already in the list; say on it why the rows after the failure are missing.
+                fields["ShimCache_DecodeError"] = TextSanitizer.ForDisplay(ex.Message, 512);
             }
         }
 

@@ -12,6 +12,7 @@ public class TextSanitizerTests
     [InlineData("\u2066a\u2069\u200F", " a  ")]
     [InlineData("C:\\Users\\a\tb", "C:\\Users\\a b")]
     [InlineData("\u0085next", " next")]
+    [InlineData("a.exe\u2028ShimCache: b.exe\u2029", "a.exe ShimCache: b.exe ")]
     public void ForDisplay_ReplacesControlAndBidiCharacters(string input, string expected)
     {
         Assert.Equal(expected, TextSanitizer.ForDisplay(input));

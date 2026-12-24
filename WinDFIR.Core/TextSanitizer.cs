@@ -24,9 +24,13 @@ public static class TextSanitizer
         return cut ? clean + "…" : clean;
     }
 
-    /// <summary>Control characters and Unicode bidirectional formatting characters.</summary>
+    /// <summary>
+    /// Control characters, the Unicode line and paragraph separators (U+2028, U+2029: not control characters, but a text
+    /// box breaks the line there) and bidirectional formatting characters.
+    /// </summary>
     public static bool IsUnsafe(char c) =>
         char.IsControl(c) ||
+        c is '\u2028' or '\u2029' ||
         c is '‎' or '‏' or '؜' ||
         (c >= '‪' && c <= '‮') ||
         (c >= '⁦' && c <= '⁩');
