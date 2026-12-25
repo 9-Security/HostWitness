@@ -1,6 +1,6 @@
 # 技術債與架構備忘 (Technical Debt)
 
-本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 `main` 的程式現況（v1.5.1 之後，尚未發布的變更見 `變更摘要.md`）。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
+本文件集中記錄已知技術債、過渡方案與後續重構方向，反映 `main` 的程式現況（v1.6.0 之後，尚未發布的變更見 `變更摘要.md`）。與 `ARCHITECTURE.md` §13（Known structural debt）互補；各 artifact 的行為邊界見 `docs\LIMITATIONS.md`。
 
 **處理狀態摘要**
 
@@ -275,7 +275,7 @@
 **待做**：
 - 在 Windows 10、Windows 11 和一個 Server 版本各跑一輪：系統管理員與一般使用者各一次（一般使用者預期結束代碼 `5`）、發布中斷後續傳、intake 上限與封鎖行為。
 - 把實測結果（結束代碼、Collection Trust、稽核記錄）回寫到 SOP 的「已知限制」，並修正過程中發現的問題。
-- 完成後再決定是否發布新版本（v1.5.1 之後的 intake 強化與工具包都還沒有正式發布）。
+- v1.6.0 已發布 intake 強化與工具包，release notes 寫明多主機採集未經實機驗證。
 
 ---
 

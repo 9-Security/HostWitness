@@ -13,9 +13,9 @@ HostWitness 在被調查的 Windows 主機上執行並即時分析：執行中�
 
 - **統一時間軸**：關聯即時與離線證據，支援篩選、依時間範圍匯出（CSV/JSON）、時區顯示（Local/UTC）。
 - **即時程序與 TCP 檢視**（Procmon / TCPView 風格）：豐富欄位（父程序、Owner SID、Integrity、映像雜湊、Authenticode），可**鑽取**該程序相關的檔案／登錄／網路事件。
-- **即時交叉比對**（在 `main`，尚未發布）：即時採集開始時，逐一用 PID 打開程序並和程序清單比對（隱藏程序）、檢查執行中程序的執行檔是否已從磁碟消失、比對網路連線的擁有者是否在程序清單裡。每項都要隔 2 秒看兩次都成立才回報。
-- **即時 Sigma**（在 `main`，尚未發布）：事件一進來就比對規則，不用按掃描。每個新程序都會套用 SigmaHQ 的 process-creation 規則，不需要 Sysmon 或程序建立稽核；事件記錄讀完後持續訂閱新記錄。
-- **Suspicious Now**（在 `main`，尚未發布）：把執行中的程序依可見的規則排序（暫存區、沒有簽章或簽章失敗、冒用 Windows 程式名稱、Office 啟動 shell、svchost 父程序異常、編碼或下載命令列、公網連線、即時交叉比對發現），每列寫出理由。是先看的線索，不是判定。
+- **即時交叉比對**：即時採集開始時，逐一用 PID 打開程序並和程序清單比對（隱藏程序）、檢查執行中程序的執行檔是否已從磁碟消失、比對網路連線的擁有者是否在程序清單裡。每項都要隔 2 秒看兩次都成立才回報。
+- **即時 Sigma**：事件一進來就比對規則，不用按掃描。每個新程序都會套用 SigmaHQ 的 process-creation 規則，不需要 Sysmon 或程序建立稽核；事件記錄讀完後持續訂閱新記錄。
+- **Suspicious Now**：把執行中的程序依可見的規則排序（暫存區、沒有簽章或簽章失敗、冒用 Windows 程式名稱、Office 啟動 shell、svchost 父程序異常、編碼或下載命令列、公網連線、即時交叉比對發現），每列寫出理由。是先看的線索，不是判定。
 - **離線登錄檔解析**（SYSTEM / SOFTWARE / NTUSER / USRCLASS）：含 UserAssist、ShimCache/AppCompatCache、BAM/DAM 最後執行時間與持久化鍵值。hive 未正常關閉時，會在記憶體中重播交易記錄（`.LOG1`／`.LOG2`）。
 - **持久化與執行痕跡**：排程工作（磁碟上的 XML 與 TaskCache 登錄）、Startup 資料夾、PowerShell（PSReadLine）歷史、網路標記（`Zone.Identifier`），以及直接解析檔案的 **SRUM**、**BITS**（`qmgr.db`）與 **WMI** 訂閱（`OBJECTS.DATA`）。
 - **MFT**：可從即時磁區（raw volume → Backup privilege → VSS 後備）或匯出的 `$MFT` 載入；**Prefetch**（版本 10–31，含 Windows 11）；**Jump List / DestList**；**Recent LNK**；**Amcache**。

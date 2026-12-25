@@ -1,6 +1,6 @@
 # HostWitness Architecture
 
-This document describes how HostWitness is put together as of **v1.5.1**: the projects, the data model, the collection pipeline, the snapshot bundle, and the case repository. Behavioural bounds of each artifact (what is and is not decoded) are in [LIMITATIONS.md](LIMITATIONS.md); forensic assumptions are in [FORENSIC_ASSUMPTIONS.md](FORENSIC_ASSUMPTIONS.md).
+This document describes how HostWitness is put together as of **v1.6.0**: the projects, the data model, the collection pipeline, the snapshot bundle, and the case repository. Behavioural bounds of each artifact (what is and is not decoded) are in [LIMITATIONS.md](LIMITATIONS.md); forensic assumptions are in [FORENSIC_ASSUMPTIONS.md](FORENSIC_ASSUMPTIONS.md).
 
 ---
 
@@ -105,11 +105,12 @@ Live providers keep producing events until stopped; static providers enumerate t
 
 | Group | Providers |
 |---|---|
-| Live system state | `LiveProcessProvider` (with token and Authenticode helpers), `NetConnectionProvider`, `LiveServiceProvider`, `ProcessApiCrossCheckProvider`, `BootIdProvider` |
-| Live activity | `ETWMonitorProvider` (process, file, registry, network subsets), `EventLogProvider` (live channels or offline `.evtx`) |
+| Live system state | `LiveProcessProvider` (with token and Authenticode helpers; version strings from the language-neutral resource via `NeutralVersionInfo`), `NetConnectionProvider`, `LiveServiceProvider`, `ProcessApiCrossCheckProvider`, `LiveCrossViewProvider` (live cross-view checks, §7), `BootIdProvider` |
+| Live activity | `ETWMonitorProvider` (process, file, registry, network subsets; its Kernel-* operational channels are absent on Windows 11, see LIMITATIONS §10), `EventLogProvider` (live channels or offline `.evtx`; with `SubscribeToNewRecords`, the UI stays subscribed to each live channel from a bookmark of the last record read) |
 | Registry | `OfflineHiveRegistryProvider` (default; SYSTEM/SOFTWARE/NTUSER/USRCLASS, via VSS or raw disk), `RegistrySearchProvider` (live, opt-in) |
 | File-system artifacts | `PrefetchProvider`, `JumpListProvider`, `RecentLnkProvider`, `BrowserHistoryProvider`, `ScheduledTaskProvider`, `StartupFolderProvider`, `PowerShellHistoryProvider`, `MotwProvider` (Mark of the Web) |
 | Offline databases (opt-in) | `SrumProvider` (`SRUDB.dat`), `BitsProvider` (`qmgr.db`), `WmiProvider` (`OBJECTS.DATA`) |
+| Inventory and MFT | `AmcacheProvider` (file and program entries into the index), `MftStagingProvider` (executables and scripts in staging folders, from a collected `$MFT` or a live volume) |
 | Other | `ProcessMemoryDumper` (on-demand minidump/full dump, not a provider), `StubProvider` (test pipeline) |
 
 Format decoding lives in `Providers/Parsers/`. `HiveLoader` opens every offline registry hive. A dirty hive (primary and secondary sequence numbers differ) has its `.LOG1`/`.LOG2` replayed in memory. Providers that load hives implement `IHiveReplayReporter`, and the manifest builder writes the outcomes as `hiveTransactionLogs`. The parsers cover Amcache, AppCompatCache, BAM/DAM, BITS, DestList, LNK, Prefetch, RecentDocs, PSReadLine, Scheduled Task XML, SRUM, TaskCache, UserAssist, WMI). `OfflineRegistryPersistenceEnrichment` adds decoded fields to offline-hive persistence events. `EseDatabaseReader` is the shared ESE reader: it copies the database to a private temp file and attaches it read-only with recovery off, so dirty-shutdown copies can be read without modifying evidence.
@@ -148,6 +149,10 @@ Cross-source anomaly detection compares a live API view with a raw/offline view 
 | `CrossSourceRunKeyAnalyzer` | Live registry `Run` keys (only when live registry is enabled) | Offline hive `Run` keys |
 | `ProcessApiCrossCheckProvider` | Native process list | WMI `Win32_Process` (re-confirmed to filter process churn) |
 
+**Live cross-view** (`LiveCrossView`, run by `LiveCrossViewProvider` at the start of a live session) compares independent user-mode views of the running system: PIDs that open but are not in the process list, running images missing on disk or in `$Extend\$Deleted`, images in an alternate data stream, and connection owners not in the list. A finding must hold in two looks 2 seconds apart; its event carries the process creation time so later consumers match it by PID and creation time.
+
+**Triage** (`Core/Triage`): `SuspicionRules` scores a running process by visible, weighted rules (location, signature state, name, parent, command line, public connections, cross-view findings); `SuspiciousProcesses` builds the running set from the live process provider's Start/Stop events (in a live session, only events collected since it started) and backs the Suspicious Now tab.
+
 `CrossSourceAnomalyDetector` holds the shared comparison logic (`MissingFromLive` / `MissingFromOffline`). `OfflineValueDecoder` converts the offline hive provider's hex-rendered values back into strings and integers for comparison. The three index-based analyzers run automatically in the Agent before export and on demand in the UI (`Advanced ▸ Cross-Source Anomalies...`); the process check runs during collection because it needs both live APIs.
 
 ### 7.1 Sigma detection (`Core/Detection/Sigma`)
@@ -159,6 +164,8 @@ A native Sigma engine matches event-log events against rules and emits `Category
 - **`SigmaConditionParser`** parses conditions (`and`/`or`/`not`, parentheses, `1 of`/`all of` over a pattern or `them`) into an evaluation tree.
 - **`SigmaLogSource`** maps `logsource` to channels, EventIDs and field renames, following SigmaHQ's reference mapping (`tests/thor.yml`): Sysmon EventIDs per category, `process_creation` also on Security 4688 (`Image`→`NewProcessName`, `ParentImage`→`ParentProcessName`), and a channel list per service. `SigmaEventView` exposes an event under Sigma's System field names (`EventID`, `Channel`, `Provider_Name`, `Computer`).
 - **`SigmaRuleSet`** loads the built-in rules (embedded resources under `sigma/`, provenance in `ruleset.json`) and user folders; **`SigmaScanner`** buckets rules by channel, evaluates, and deduplicates on rule + computer + channel + record ID so a re-scan adds nothing twice; **`SigmaDetectionService`** is the entry point for both hosts (scan an index, format the summary, build the `sigmaScan` manifest entry).
+
+**Live Sigma**: `LiveSigmaMonitor` scans events as the UI receives them, on one worker behind a bounded queue (drops counted). Event-log records use every rule; live process starts are presented by `LiveProcessSigma` under Sysmon field names, and only `process_creation` rules whose referenced fields (recorded by the parser, including the hash algorithms of `Hashes`) the live view provides are run.
 
 The built-in set (`Detection/Sigma/Rules/`, DRL 1.1) is regenerated by `scripts/update-sigma-rules.py` from a SigmaHQ checkout, which keeps only rules this engine loads (checked with the Agent's `--sigma-check`). `SigmaRegressionTests` runs SigmaHQ's regression `.evtx` samples through the offline event log provider and the engine when `HOSTWITNESS_SIGMAHQ_DIR` points at a checkout.
 
@@ -242,7 +249,7 @@ A linear run: parse arguments (output directory, collection seconds, `--provider
 ### 11.2 Desktop UI (`WinDFIR.UI`)
 
 - **`MainWindow`** owns the live index, provider lifecycle, the UI event queue and refresh timers, snapshot open/export, SQLite export/load, session save/restore, publishing and the status bar diagnostics.
-- **ViewModels** (`ViewModels/`) back each view: timeline, live stream, process (live and static), live TCP, network, event log, autorun, Amcache, Prefetch, recent files, browsing history, system info, MFT (`MftViewModel` with one `MftTabViewModel` per source plus the merged "All sources" tab), and settings. `MainViewModel` holds tab selection and exposes `CurrentContentKey`, which drives the shared content area and toolbar.
+- **ViewModels** (`ViewModels/`) back each view: timeline, detections, Suspicious Now, live stream, process (live and static), live TCP, network, event log, autorun, Amcache, Prefetch, recent files, browsing history, system info, MFT (`MftViewModel` with one `MftTabViewModel` per source plus the merged "All sources" tab), and settings. `MainViewModel` holds tab selection and exposes `CurrentContentKey`, which drives the shared content area and toolbar.
 - **`ViewRegistryService`** holds view instances and detached-window state, so detaching and restoring tabs does not live in `MainWindow` and a docking implementation could replace it later.
 
 ### 11.3 Settings and policy (`Core/Settings`)
