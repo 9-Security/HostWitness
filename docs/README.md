@@ -10,7 +10,6 @@
 
 - **使用說明.md** — HostWitness 主程式使用說明（安裝、介面、分頁、常用操作、設定與參考）
 - **多主機採集SOP.md** — 多主機採集標準作業程序：準備、收件端、受查主機採集、收件檢查、收尾與監管鏈紀錄
-- **專案進度與目錄說明.md** — 專案進度摘要與目錄結構（含已移除冗餘項目）
 - **LIMITATIONS.md** — 取證限制與即時採集風險說明
 - **VERIFY_AND_SMARTSCREEN.md** — (EN) 下載發行版後的 SmartScreen 警告處理與 SHA256 驗證
 - **EventLogView說明.md** — Event Log View 使用說明

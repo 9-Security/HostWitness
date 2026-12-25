@@ -13,6 +13,13 @@ if (-not (Test-Path -LiteralPath $pfx)) {
     exit 0
 }
 
+# No default password: a well-known default would protect the signing key with nothing.
+$pass = $env:HOSTWITNESS_PFX_PASSWORD
+if ([string]::IsNullOrEmpty($pass)) {
+    Write-Host "HOSTWITNESS_PFX_PASSWORD is not set - exe not signed. Set it to the PFX password and publish again."
+    exit 0
+}
+
 $st = Get-Command signtool.exe -ErrorAction SilentlyContinue
 $signtoolExe = if ($st) { $st.Source } else { $null }
 if (-not $signtoolExe) {
@@ -28,7 +35,6 @@ if (-not (Test-Path -LiteralPath $exe)) {
     exit 0
 }
 
-$pass = if ($env:HOSTWITNESS_PFX_PASSWORD) { $env:HOSTWITNESS_PFX_PASSWORD } else { "HostWitness" }
 $url = if ($env:HOSTWITNESS_SIGNING_URL) { $env:HOSTWITNESS_SIGNING_URL } else { "https://github.com/nine-security/hostwitness" }
 $ts = if ($env:HOSTWITNESS_TIMESTAMP_URL) { $env:HOSTWITNESS_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
 $signAttempts = @(
