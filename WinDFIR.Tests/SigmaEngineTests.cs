@@ -357,6 +357,17 @@ public class SigmaEngineTests
     }
 
     [Fact]
+    public void SelfAliasingMappingKey_IsRejectedBeforeNodesAreBuilt()
+    {
+        // GHSA-r5w3-c3gf-w53h: YamlDotNet < 18.1.2 overflows the stack hashing a self-aliasing sequence used as a
+        // mapping key in YamlStream.Load, which ends the process. The streaming pre-check refuses the anchor first.
+        var yaml = "title: t\nlogsource:\n  product: windows\n  service: system\ndetection:\n  s:\n    ? &a [*a]\n    : y\n  condition: s\n";
+        var error = SigmaRuleSet.TryParse(yaml, "a.yml", SigmaRuleOrigin.UserFolder).Error;
+        Assert.NotNull(error);
+        Assert.Contains("YAML", error);
+    }
+
+    [Fact]
     public void MalformedYaml_IsRejectedNotThrown()
     {
         var error = SigmaRuleSet.TryParse("title: [unclosed\n  - :", "m.yml", SigmaRuleOrigin.UserFolder).Error;
